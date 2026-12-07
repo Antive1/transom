@@ -305,6 +305,11 @@ pub(crate) fn exe_of(pid: u32) -> Option<String> {
     }
 }
 
+/// Text popisu po prvu nulu, bez okrajovych medzier.
+fn clean_description(raw: &str) -> String {
+    raw.split('\0').next().unwrap_or("").trim().to_string()
+}
+
 /// Popis suboru (FileDescription) z verzie .exe.
 pub(crate) fn description_of(path: &str) -> Option<String> {
     let wide = HSTRING::from(path);
@@ -342,9 +347,12 @@ pub(crate) fn description_of(path: &str) -> Option<String> {
                 && !p.is_null()
                 && len > 1
             {
-                let s = std::slice::from_raw_parts(p as *const u16, len as usize);
-                let s = String::from_utf16_lossy(s);
-                let s = s.trim_end_matches('\0').trim().to_string();
+                // dlzka (v znakoch) je v subore niekedy zla (napr. Spotify): nikdy za koniec bloku verzie a len po prvu nulu,
+                // inak by za nazvom bol zvysok bloku (`Spotify`, nula, `8`, ..., `FileV`)
+                let start = (p as usize).saturating_sub(data.as_ptr() as usize);
+                let room = data.len().saturating_sub(start) / 2;
+                let s = std::slice::from_raw_parts(p as *const u16, (len as usize).min(room));
+                let s = clean_description(&String::from_utf16_lossy(s));
                 if !s.is_empty() {
                     return Some(s);
                 }
@@ -610,5 +618,29 @@ impl Backend for CoreBackend {
             // SAFETY: parter k uspesnemu CoInitializeEx.
             unsafe { CoUninitialize() };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_description_ends_at_the_first_nul() {
+        // skutocny pripad (Spotify): dlzka v bloku verzie siaha za koniec textu
+        assert_eq!(
+            clean_description("Spotify\u{0}8\u{18}\u{1}FileV"),
+            "Spotify"
+        );
+        assert_eq!(
+            clean_description("  Windows Explorer \u{0}\u{0}"),
+            "Windows Explorer"
+        );
+        assert_eq!(clean_description("\u{0}x"), "");
+        let d = description_of(r"C:\Windows\explorer.exe").unwrap_or_default();
+        assert!(
+            !d.is_empty() && !d.contains('\0') && !d.chars().any(char::is_control),
+            "{d:?}"
+        );
     }
 }

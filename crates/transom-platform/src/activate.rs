@@ -4,7 +4,9 @@
 //!   ak vratil kratke meno (`Brave`), porovna sa s nazvom suboru bez pripony - to je **odhad**, oznaceny v vysledku;
 //! - `SetForegroundWindow` (povolene, lebo proces listy prijal posledny vstup - klik pouzivatela) a kontrola, ci sa
 //!   popredie naozaj zmenilo;
-//! - ak aplikacia nebezi: `ShellExecute("shell:AppsFolder\<AUMID>")` (zname priecinky Shellu) - len pre skutocne AUMID.
+//! - ak aplikacia nebezi: `ShellExecute("shell:AppsFolder\<AUMID>")` (zname priecinky Shellu) - len pre skutocne AUMID;
+//! - ak bezi bez viditelneho okna (napr. Spotify zavrety do oblasti oznameni): znova sa otvori **ten isty subor**, z ktoreho
+//!   proces bezi (aplikacie s jednou instanciou tak ukazu svoje okno).
 //!
 //! GSMTC neposkytuje kartu prehliadaca ani URL videa: pri YouTube sa aktivuje okno prehliadaca (prednostne to,
 //! ktoreho titulok obsahuje nazov media, t. j. aktivna karta s videom); konkretnu kartu nevyberie.
@@ -85,6 +87,12 @@ fn window_aumid(h: HWND) -> String {
 }
 
 fn exe_of(h: HWND) -> String {
+    let full = exe_path_of(h);
+    full.rsplit('\\').next().unwrap_or("").to_string()
+}
+
+/// Uplna cesta k suboru procesu okna (prazdna, ak sa neda zistit).
+fn exe_path_of(h: HWND) -> String {
     // SAFETY: handle procesu z OpenProcess sa zatvori (CloseHandle); buffer mena ma zadanu dlzku a `n` je skutocna dlzka.
     unsafe {
         let mut pid = 0u32;
@@ -101,32 +109,52 @@ fn exe_of(h: HWND) -> String {
         if !ok {
             return String::new();
         }
-        let full = String::from_utf16_lossy(&b[..n as usize]);
-        full.rsplit('\\').next().unwrap_or("").to_string()
+        String::from_utf16_lossy(&b[..n as usize])
     }
 }
 
 unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
-    // SAFETY: `lp` je ukazovatel na `Vec<isize>` z `top_windows`, ktory zije pocas celeho EnumWindows (synchronne volanie, jedno vlakno).
+    // SAFETY: `lp` je ukazovatel na `Vec<(isize, bool)>` z `all_windows`, ktory zije pocas celeho EnumWindows (synchronne
+    // volanie, jedno vlakno).
     unsafe {
-        let v = &mut *(lp.0 as *mut Vec<isize>);
+        let v = &mut *(lp.0 as *mut Vec<(isize, bool)>);
         let owner = GetWindow(h, GW_OWNER).unwrap_or_default();
         let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        if IsWindowVisible(h).as_bool() && owner.0.is_null() && ex & WS_EX_TOOLWINDOW.0 == 0 {
-            v.push(h.0 as isize);
+        if owner.0.is_null() && ex & WS_EX_TOOLWINDOW.0 == 0 {
+            v.push((h.0 as isize, IsWindowVisible(h).as_bool()));
         }
     }
     BOOL(1)
 }
 
-fn top_windows() -> Vec<Win> {
-    let mut hs: Vec<isize> = Vec::new();
+/// Hlavne okna (bez vlastnika, nie nastrojove) a ich viditelnost.
+fn all_windows() -> Vec<(isize, bool)> {
+    let mut hs: Vec<(isize, bool)> = Vec::new();
     // SAFETY: EnumWindows vola `collect` synchronne; `hs` zije az do navratu.
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&mut hs as *mut _ as isize));
     }
-    hs.into_iter()
-        .filter_map(|raw| {
+    hs
+}
+
+/// Cesta k suboru bezaceho procesu `exe` (napr. `Spotify.exe`), ktory ma len skryte okna.
+fn hidden_process_path(exe: &str) -> Option<String> {
+    all_windows()
+        .into_iter()
+        .filter(|(_, visible)| !visible)
+        .map(|(raw, _)| exe_path_of(HWND(raw as *mut _)))
+        .find(|full| {
+            full.rsplit('\\')
+                .next()
+                .is_some_and(|f| f.eq_ignore_ascii_case(exe))
+        })
+}
+
+fn top_windows() -> Vec<Win> {
+    all_windows()
+        .into_iter()
+        .filter(|(_, visible)| *visible)
+        .filter_map(|(raw, _)| {
             let h = HWND(raw as *mut _);
             let mut b = [0u16; 512];
             // SAFETY: buffer s danou dlzkou, okno moze medzitym zaniknut (vtedy vrati 0).
@@ -204,6 +232,26 @@ pub fn activate_app(session_app: &str, title_hint: &str) -> Activation {
         };
         if r.0 as isize > 32 {
             return Activation::Launched;
+        }
+    }
+    // bezi, ale bez viditelneho okna (zavrety do oblasti oznameni): znova otvorit ten isty subor procesu
+    if session_app.to_lowercase().ends_with(".exe") {
+        if let Some(full) = hidden_process_path(session_app.trim()) {
+            let target: Vec<u16> = full.encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: retazec ukonceny nulou zije pocas volania ShellExecuteW.
+            let r = unsafe {
+                ShellExecuteW(
+                    None,
+                    w!("open"),
+                    PCWSTR(target.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if r.0 as isize > 32 {
+                return Activation::Launched;
+            }
         }
     }
     Activation::NotFound

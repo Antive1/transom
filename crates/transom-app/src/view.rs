@@ -368,17 +368,19 @@ pub fn build_items(v: &View) -> Vec<StatusItem> {
         out.push(StatusItem::new(ItemId::Privacy, Side::Right, parts));
     }
     if let Some(sv) = v.sysmon.filter(|s| !s.text.is_empty()) {
-        out.push(StatusItem::new(
-            ItemId::SysMon,
-            Side::Right,
-            vec![Part::File {
-                glyph: Glyph::Device,
+        // kazda hodnota s vlastnou ikonou (procesor, pamat, grafika, siet)
+        let parts = sv
+            .parts
+            .iter()
+            .map(|(glyph, label)| Part::File {
+                glyph: *glyph,
                 muted: false,
-                label: sv.text.clone(),
+                label: label.clone(),
                 name: sv.name.clone(),
                 action: Some(Action::SysMonOpen),
-            }],
-        ));
+            })
+            .collect();
+        out.push(StatusItem::new(ItemId::SysMon, Side::Right, parts));
     }
     if let Some(bv) = v.brightness {
         let part = match bv.level {
@@ -465,7 +467,11 @@ pub fn build_items(v: &View) -> Vec<StatusItem> {
             ItemId::Weather,
             Side::Right,
             vec![Part::File {
-                glyph: crate::weather::glyph(w.code, v.weather_phase),
+                glyph: crate::weather::glyph(
+                    w.code,
+                    v.weather_phase,
+                    crate::weather::is_day(w, crate::weather::now_unix()),
+                ),
                 muted: false,
                 label: crate::weather::temp(w.temp),
                 name: tf(

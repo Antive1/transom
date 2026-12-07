@@ -40,6 +40,7 @@ pub fn glyph_of(kind: Kind) -> Glyph {
         Kind::Keyboard => Glyph::Keyboard,
         Kind::Headset => Glyph::Headset,
         Kind::Controller => Glyph::Controller,
+        Kind::Phone => Glyph::Phone,
         Kind::Other => Glyph::Device,
     }
 }

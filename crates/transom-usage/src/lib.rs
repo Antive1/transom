@@ -10,9 +10,13 @@
 //! - [`codex`]: relacie Codex `~/.codex/sessions/**/*.jsonl` - **nezdokumentovana schema** (dokumentacia
 //!   spomina len `CODEX_HOME` a `history.jsonl`). Cita sa `token_usage_record`, model z `turn_context` a posledny
 //!   snimok `rate_limits` (zaznamenany Codexom, nie aktualny stav).
+//! - [`grok`]: relacie Grok CLI `~/.grok/sessions` - **nezdokumentovany format** (len suct tokenov).
+//! - [`desktop`]: percenta planu, ktore si uklada desktopova aplikacia Claude (`plan-usage-history.json`) -
+//!   **nezdokumentovany format**; len 5h/7d percenta a cas zaznamu uctu, ku ktoremu je prihlaseny Claude Code.
 //!
 //! Sukromie: obsah konverzacii sa neuklada ani neodosiela; do cache ([`cache`]) idu len denne suhrny podla
-//! poskytovatela a modelu (ziadne cesty, projekty, ID relacii ani uctov). `auth.json` sa nikdy neotvara.
+//! poskytovatela a modelu (ziadne cesty, projekty, ID relacii ani uctov). Z prihlasovacich suborov sa cita len plan a
+//! e-mail uctu ([`account`]); tokeny nikdy.
 pub mod account;
 pub mod archive;
 
@@ -41,6 +45,7 @@ pub mod cache;
 pub mod claude;
 pub mod claude_setup;
 pub mod codex;
+pub mod desktop;
 pub mod grok;
 pub mod history;
 #[cfg(test)]
@@ -294,6 +299,8 @@ pub enum SourceKind {
     CodexLocal,
     /// Lokalne relacie Grok CLI (nezdokumentovany format).
     GrokLocal,
+    /// Limity planu z desktopovej aplikacie Claude (`plan-usage-history.json`, nezdokumentovany format; bez tokenov).
+    ClaudeDesktop,
 }
 
 /// Problem so zdrojom (text pre pouzivatela prekladá UI).
@@ -305,6 +312,8 @@ pub enum SourceError {
     ReadErrors(usize),
     /// Most statusline este nic nezaznamenal.
     NoBridgeData,
+    /// Zaznamy patria inemu uctu, nez ku ktoremu je prihlaseny Claude Code (nepouziju sa).
+    OtherAccount,
 }
 
 /// Odkial je snimok limitu planu.
@@ -315,6 +324,8 @@ pub enum SnapshotSource {
     ClaudeStatusline,
     /// Relacia Codex (`token_count.rate_limits`, zaznamenane Codexom).
     CodexSession,
+    /// Desktopova aplikacia Claude (percenta planu, ktore si priebezne uklada; bez casu resetu).
+    ClaudeDesktop,
 }
 
 /// Jedno okno limitu planu: dlzka v minutach (300 = 5 h, 10 080 = 7 dni, 43 200 = 30 dni), spotrebovane percento
@@ -429,6 +440,8 @@ pub struct Sources {
     pub codex_dir: Option<std::path::PathBuf>,
     pub grok_dir: Option<std::path::PathBuf>,
     pub statusline_file: Option<std::path::PathBuf>,
+    /// Limity planu z aplikacie Claude: `Some(None)` = zapnute, ale aplikacia nie je nainstalovana; `None` = vypnute.
+    pub claude_desktop_file: Option<Option<std::path::PathBuf>>,
     /// Archiv dennych suctov (`None` = nepouziva sa).
     pub archive: Option<ArchiveSource>,
 }
@@ -452,7 +465,7 @@ fn scans_of(statuses: &[SourceStatus], local_day: &dyn Fn(i64) -> Ymd) -> Vec<ar
                 SourceKind::ClaudeLocal => Provider::ClaudeCode,
                 SourceKind::CodexLocal => Provider::Codex,
                 SourceKind::GrokLocal => Provider::Grok,
-                SourceKind::ClaudeStatusline => return None,
+                SourceKind::ClaudeStatusline | SourceKind::ClaudeDesktop => return None,
             };
             Some(archive::Scan {
                 provider,
@@ -507,6 +520,17 @@ pub fn collect(src: &Sources, now: i64, local_day: &dyn Fn(i64) -> Ymd) -> Colle
             ..st
         });
         out.plans.extend(plan);
+    }
+    // aplikacia Claude: limity planu (spolocne pre aplikaciu, claude.ai aj Claude Code), len pre ucet Claude Code
+    if let Some(f) = &src.claude_desktop_file {
+        let (mut plans, st) = desktop::read(f.as_deref(), account::claude_org().as_deref(), now);
+        desktop::borrow_resets(&mut plans, &out.plans);
+        out.statuses.push(SourceStatus {
+            refreshed_at: now,
+            last_ok_at: if st.error.is_none() { now } else { 0 },
+            ..st
+        });
+        out.plans.extend(plans);
     }
     // Grok: plan len z prihlasenia (OIDC = SuperGrok); limity lokalne nie su
     if src.grok_dir.is_some() {

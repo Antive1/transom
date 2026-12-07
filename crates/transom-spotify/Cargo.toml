@@ -1,0 +1,16 @@
+[package]
+name = "transom-spotify"
+description = "Spotify like button: sign-in (PKCE, loopback), tokens encrypted with DPAPI, liked-songs calls of the Web API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+transom-platform = { path = "../transom-platform" }
+transom-config = { path = "../transom-config" }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

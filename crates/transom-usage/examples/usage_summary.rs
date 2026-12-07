@@ -18,6 +18,7 @@ fn main() {
         codex_dir: Some(codex),
         grok_dir: None,
         statusline_file: Some(transom_usage::cache::statusline_path()),
+        claude_desktop_file: Some(transom_usage::desktop::locate()),
         archive: None,
     };
     let now = std::time::SystemTime::now()

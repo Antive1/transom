@@ -77,6 +77,61 @@ fn ranking_is_stable_deduplicated_and_limited_with_category_bonus() {
 }
 
 #[test]
+fn a_start_menu_shortcut_and_the_same_path_from_two_sources_show_once() {
+    let lnk = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Sticky Notes (new).lnk";
+    let items = vec![
+        app(
+            "Sticky Notes",
+            r"shell:AppsFolder\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe!App",
+        ),
+        app(
+            "Sticky Notes (new)",
+            r"shell:AppsFolder\Microsoft.Office.OneNote.MemoryPreview",
+        ),
+        file(lnk),
+        // ta ista cesta: raz ako priecinok (vlastny index), raz ako subor (Windows Search)
+        Item::new(
+            "Notes",
+            r"C:\x",
+            Kind::Folder,
+            Target::Path(r"C:\x\Notes".into()),
+        ),
+        Item::new(
+            "Notes",
+            r"C:\x",
+            Kind::File,
+            Target::Path(r"C:\X\notes".into()),
+        ),
+        // rovnaky nazov, ina cesta: dva rozne subory, oba zostanu
+        file(r"C:\raw\tools-notes.png"),
+        file(r"C:\raw3\tools-notes.png"),
+        // odkaz mimo ponuky Start (napr. na ploche) a odkaz bez aplikacie zostanu
+        file(r"C:\Users\a\Desktop\Sticky Notes.lnk"),
+        file(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Notes Help.lnk"),
+    ];
+    let r = rank("notes", &items, 20, &[]);
+    let titles: Vec<&str> = r.iter().map(|h| h.item.title.as_str()).collect();
+    assert!(
+        !r.iter().any(|h| h.item.target.path() == Some(lnk)),
+        "{titles:?}"
+    );
+    assert_eq!(
+        titles.iter().filter(|t| **t == "Notes").count(),
+        1,
+        "{titles:?}"
+    );
+    assert_eq!(
+        titles.iter().filter(|t| **t == "tools-notes.png").count(),
+        2
+    );
+    assert!(titles.contains(&"Sticky Notes.lnk") && titles.contains(&"Notes Help.lnk"));
+    assert!(titles.contains(&"Sticky Notes (new)") && titles.contains(&"Sticky Notes"));
+    // bez zoznamu aplikacii (zdroj vypnuty) sa odkaz ukaze
+    let only = rank("notes", &[file(lnk)], 20, &[]);
+    assert_eq!(only.len(), 1);
+}
+
+#[test]
 fn actions_depend_on_the_kind_and_never_on_the_query_text() {
     let a = app("X", r"C:\a.lnk");
     assert_eq!(
@@ -127,17 +182,30 @@ impl FileSearch for FakeIndex {
 
 #[test]
 fn the_files_source_filters_excluded_paths_and_falls_back_to_shallow_configured_folders() {
+    let w = std::env::temp_dir().join(format!("transom-launcher-ws-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&w);
+    std::fs::create_dir_all(w.join("a")).unwrap();
+    std::fs::create_dir_all(w.join("Private")).unwrap();
+    std::fs::write(w.join("a").join("report.docx"), b"").unwrap();
+    std::fs::write(w.join("Private").join("report2.docx"), b"").unwrap();
+    let at = |rel: &str| w.join(rel).to_string_lossy().to_string();
     let idx = Arc::new(FakeIndex(
         Ok(vec![
-            r"C:\a\report.docx".into(),
-            r"C:\Private\report2.docx".into(),
+            at(r"a\report.docx"),
+            at(r"Private\report2.docx"),
+            // zastarany zaznam indexu (priecinok uz neexistuje): neukaze sa
+            at(r"gone\report.docx"),
+            at("a"),
         ]),
         AtomicUsize::new(0),
     ));
-    let src = FilesSource::new(idx.clone(), vec![], vec![r"C:\Private".into()], 20);
+    let src = FilesSource::new(idx.clone(), vec![], vec![at("Private")], 20);
     let r = src.search("report", &Cancel::never());
-    assert_eq!(r.len(), 1);
-    assert_eq!(r[0].detail, r"C:\a");
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert_eq!(r[0].detail, at("a"));
+    assert_eq!(r[0].kind, Kind::File);
+    assert_eq!(r[1].kind, Kind::Folder);
+    let _ = std::fs::remove_dir_all(&w);
     assert_eq!(src.index_state(), IndexState::Available);
     assert!(
         src.search("a", &Cancel::never()).is_empty(),

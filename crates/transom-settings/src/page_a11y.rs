@@ -52,6 +52,8 @@ pub(crate) fn role_of(h: &Hit) -> i32 {
         | Hit::GlassPanels
         | Hit::GlassBar
         | Hit::GlassOpacity(_)
+        | Hit::GlassFade(_)
+        | Hit::IslandMark(_)
         | Hit::OledToggle(_)
         | Hit::DispToggle(_) => ROLE_CHECKBUTTON,
         Hit::TextMode(_) | Hit::TextPick => ROLE_RADIOBUTTON,
@@ -106,6 +108,11 @@ pub(crate) fn role_of(h: &Hit) -> i32 {
         | Hit::ToolsHotkeyDefault
         | Hit::IcsAdd
         | Hit::IcsRemove(_)
+        | Hit::SpotDashboard
+        | Hit::SpotCopyRedirect
+        | Hit::SpotConnect
+        | Hit::SpotCancel
+        | Hit::SpotDisconnect
         | Hit::TransferExport
         | Hit::TransferImport
         | Hit::UpdCheck
@@ -139,6 +146,9 @@ pub(crate) fn role_of(h: &Hit) -> i32 {
         | Hit::DispRemove(_)
         | Hit::DispIdentify
         | Hit::ScopeOwn(_)
+        | Hit::IslandFont
+        | Hit::IslandFontReset
+        | Hit::IslandImage
         | Hit::DateEvery(_)
         | Hit::DateAdd
         | Hit::DateCancel

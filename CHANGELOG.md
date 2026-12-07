@@ -8,6 +8,40 @@ Each release's section is copied into its GitHub release, and the bar shows it w
 
 ## [Unreleased]
 
+### Added
+- AI panel and island: Claude plan limits also come from the Claude desktop app, so they stay current when you work in
+  the app or on claude.ai (a local file only; switch in *Settings > AI and privacy*).
+- Island: click the album cover to open the app that is playing.
+- Music player: a volume slider and mute button for the playing app – its level in the Windows volume mixer, or
+  Spotify's own volume when Spotify is connected.
+- Music player: shuffle and repeat buttons for players that offer them (for example Spotify), without any sign-in.
+- Spotify: connect it in *Settings > Media* (your own free Spotify developer app, Spotify Premium) to like the song with
+  the heart and set Spotify's volume. The sign-in stays encrypted on this PC.
+- Island look in *Settings > Island*: the transom logo, no logo or your own small image, your own text (or none) and
+  your own font.
+- Weather panel: a 5-day forecast and every hour of the next 24 hours or of the day you pick – icon, temperature curve
+  and chance of rain or snow. Scroll the hours with the wheel or the arrows.
+- Glass can fade towards the bottom (*Settings > Background > Fade towards the bottom*: off, soft or strong).
+- Bluetooth: a phone shows with a phone icon even when it has your own name, and a device that reports charging shows
+  as charging.
+
+### Changed
+- Album covers have rounded corners, and the equalizer in the island grows from the middle.
+- Music player: a new look – the cover with title and artist on top, the progress line across the whole width with the
+  elapsed and remaining time, larger controls and the volume at the bottom.
+- Weather: temperatures are coloured from violet (frost) to red (heat), and rain and snow have their own icons in the
+  weather panel.
+- System monitor: CPU, RAM, GPU and network each have their own icon.
+
+### Fixed
+- Search no longer shows files that were moved or deleted (Windows Search can remember old places, such as an old
+  iCloud Drive folder), so no file appears twice with a copy that won't open.
+- Search no longer lists a Start menu shortcut next to the same app.
+- Clicking the cover of an app that is closed to the notification area (for example Spotify) brings its window back.
+- Weather showed the sun in the evening; it now follows sunrise and sunset at the place.
+- With OLED protection on, panels opened from the bar are black like the bar instead of grey.
+- Audio panel: some apps (for example Spotify) showed stray characters after their name.
+
 ## [0.1.3] - 2026-11-28
 
 ### Added
@@ -87,7 +121,8 @@ Each release's section is copied into its GitHub release, and the bar shows it w
   new, and transom downloads, verifies and installs the new version.
 - Portable copies open the release page instead of installing.
 
-[Unreleased]: https://github.com/Antive1/transom/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/Antive1/transom/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/Antive1/transom/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Antive1/transom/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Antive1/transom/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Antive1/transom/releases/tag/v0.1.0

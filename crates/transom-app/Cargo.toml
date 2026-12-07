@@ -18,6 +18,7 @@ transom-render = { path = "../transom-render" }
 transom-sound = { path = "../transom-sound" }
 transom-audio = { path = "../transom-audio" }
 transom-mixer = { path = "../transom-mixer" }
+transom-spotify = { path = "../transom-spotify" }
 transom-peripherals = { path = "../transom-peripherals" }
 transom-tools = { path = "../transom-tools" }
 serde_json = { workspace = true }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/transom-core", "crates/transom-config", "crates/transom-i18n", "crates/transom-platform", "crates/transom-render", "crates/transom-media", "crates/transom-usage", "crates/transom-statusline", "crates/transom-sound", "crates/transom-audio", "crates/transom-mixer", "crates/transom-peripherals", "crates/transom-tools", "crates/transom-launcher", "crates/transom-settings", "crates/transom-app"]
+members = ["crates/transom-core", "crates/transom-config", "crates/transom-i18n", "crates/transom-platform", "crates/transom-render", "crates/transom-media", "crates/transom-usage", "crates/transom-statusline", "crates/transom-sound", "crates/transom-audio", "crates/transom-mixer", "crates/transom-spotify", "crates/transom-peripherals", "crates/transom-tools", "crates/transom-launcher", "crates/transom-settings", "crates/transom-app"]
 
 [workspace.package]
 version = "0.1.3"

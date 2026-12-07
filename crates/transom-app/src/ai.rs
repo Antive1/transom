@@ -138,10 +138,19 @@ pub struct AiState {
     last_started: i64,
 }
 
-fn bridge_mtime() -> Option<std::time::SystemTime> {
-    std::fs::metadata(cache::statusline_path())
-        .and_then(|m| m.modified())
-        .ok()
+/// Cas poslednej zmeny zapnutych "mostov" limitov: subor statusline a subor limitov aplikacie Claude (novsi z nich).
+fn bridge_mtime(u: &transom_config::Usage) -> Option<std::time::SystemTime> {
+    let m = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let sl = u
+        .claude_statusline
+        .then(|| m(&cache::statusline_path()))
+        .flatten();
+    let app = u
+        .claude_desktop
+        .then(transom_usage::desktop::locate)
+        .flatten()
+        .and_then(|p| m(&p));
+    sl.max(app)
 }
 
 pub fn now_unix() -> i64 {
@@ -173,6 +182,7 @@ pub fn sources(u: &transom_config::Usage) -> Sources {
         codex_dir: u.codex_local.then_some(codex),
         grok_dir: u.grok_local.then(|| dir("GROK_HOME", ".grok")),
         statusline_file: u.claude_statusline.then(cache::statusline_path),
+        claude_desktop_file: u.claude_desktop.then(transom_usage::desktop::locate),
         // archiv dennych suctov: zapisuje sa len ked ho pouzivatel zapol (a nepozastavil); existujuci subor sa cita vzdy
         archive: {
             let path = transom_usage::archive::path();
@@ -210,6 +220,7 @@ fn source_name(k: SourceKind) -> String {
         SourceKind::ClaudeStatusline => "src.claude_statusline",
         SourceKind::CodexLocal => "src.codex_local",
         SourceKind::GrokLocal => "src.grok_local",
+        SourceKind::ClaudeDesktop => "src.claude_desktop",
     })
 }
 
@@ -217,6 +228,7 @@ pub(crate) fn snapshot_name(s: SnapshotSource) -> String {
     t(match s {
         SnapshotSource::ClaudeStatusline => "snap.claude",
         SnapshotSource::CodexSession => "snap.codex",
+        SnapshotSource::ClaudeDesktop => "snap.claude_desktop",
     })
 }
 
@@ -225,6 +237,7 @@ fn error_text(e: SourceError) -> String {
         SourceError::Missing => t("err.missing"),
         SourceError::ReadErrors(n) => tf("err.read", &[&n.to_string()]),
         SourceError::NoBridgeData => t("err.no_bridge"),
+        SourceError::OtherAccount => t("err.other_account"),
     }
 }
 
@@ -290,7 +303,7 @@ pub fn enabled_providers(u: &transom_config::Usage) -> Vec<Provider> {
     Provider::ALL
         .into_iter()
         .filter(|p| match p {
-            Provider::ClaudeCode => u.claude_local || u.claude_statusline,
+            Provider::ClaudeCode => u.claude_local || u.claude_statusline || u.claude_desktop,
             Provider::Codex => u.codex_local,
             Provider::Grok => u.grok_local,
         })
@@ -331,9 +344,10 @@ fn window_tip(r: &LimitReading, now: i64) -> String {
     s
 }
 
-/// Preco poskytovatel nema ziadne okno limitu a ako to opravit - **bez tajomstiev a ciest**. Claude Code dava limity planu
-/// **iba** cez zdokumentovany `statusLine` (`rate_limits`; len claude.ai Pro/Max/Ultra a az po prvej odpovedi); lokalne
-/// prepisy davaju len tokeny. Ucet sa neskrabe a nic sa necita z tokenov/cookies (nedokumentovane rozhrania sa nepouzivaju).
+/// Preco poskytovatel nema ziadne okno limitu a ako to opravit - **bez tajomstiev a ciest**. Limity planu Claude prichadzaju
+/// zo zdokumentovaneho `statusLine` Claude Code (`rate_limits`; len claude.ai Pro/Max/Ultra a az po prvej odpovedi) alebo
+/// z percent, ktore si lokalne uklada aplikacia Claude; lokalne prepisy davaju len tokeny. Nic sa necita zo siete,
+/// z tokenov ani cookies.
 pub fn provider_hint(
     p: Provider,
     u: &transom_config::Usage,
@@ -342,8 +356,12 @@ pub fn provider_hint(
     use transom_usage::SourceKind;
     match p {
         Provider::ClaudeCode => {
-            if !u.claude_statusline {
+            if !u.claude_statusline && !u.claude_desktop {
                 return Some(t("ai.hint.off"));
+            }
+            // len aplikacia Claude: limity pridu, ked ich zaznamena (chyba zdroja je v Podrobnostiach)
+            if !u.claude_statusline {
+                return data.map(|_| t("ai.hint.app"));
             }
             let st = data.and_then(|d| {
                 d.statuses
@@ -531,7 +549,7 @@ impl AiState {
             None
         };
         // nacitane data uz zahrnaju stav mostu a pocitaju sa ako posledny zber (brana 5 min plati aj po restarte)
-        self.collected_mtime = bridge_mtime();
+        self.collected_mtime = bridge_mtime(u);
         self.last_started = self
             .data
             .as_ref()
@@ -565,7 +583,7 @@ impl AiState {
         let (was_started, was_mtime) = (self.last_started, self.collected_mtime);
         self.busy = true;
         self.last_started = now;
-        self.collected_mtime = bridge_mtime();
+        self.collected_mtime = bridge_mtime(u);
         let src = sources(u);
         let shared = self.shared.clone();
         let epoch = self.epoch.clone();
@@ -618,10 +636,10 @@ impl AiState {
     /// Porovnava sa s casom mostu pri **spusteni posledneho zberu**, takze zmena, ktoru brana 5 min zatial
     /// nepustila, sa nestráca - skusi sa znova pri dalsom tiku.
     pub fn bridge_changed(&self, u: &transom_config::Usage) -> bool {
-        if !u.claude_statusline {
+        if !(u.claude_statusline || u.claude_desktop) {
             return false;
         }
-        let m = bridge_mtime();
+        let m = bridge_mtime(u);
         m.is_some() && m != self.collected_mtime
     }
 
@@ -1376,8 +1394,11 @@ impl AiState {
                 y = wrapped(p, &info, pad, y, w, line, &muted, room);
                 let extra = if let Some(e) = sstat.error {
                     Some(error_text(e))
-                } else if sstat.kind != SourceKind::ClaudeStatusline
-                    && sstat.may_be_incomplete(self.tab.start(today), &pclock::local_day_of_unix)
+                } else if !matches!(
+                    sstat.kind,
+                    SourceKind::ClaudeStatusline | SourceKind::ClaudeDesktop
+                ) && sstat
+                    .may_be_incomplete(self.tab.start(today), &pclock::local_day_of_unix)
                 {
                     sstat.oldest.map(|o| tf("ai.incomplete", &[&when(o)]))
                 } else {
@@ -1648,6 +1669,7 @@ mod tests {
         let u = transom_config::Usage::default();
         let s = sources(&u);
         assert!(s.claude_dir.is_none() && s.codex_dir.is_none() && s.statusline_file.is_none());
+        assert!(s.grok_dir.is_none() && s.claude_desktop_file.is_none());
         let mut a = AiState::new();
         a.load_cache(&u);
         assert!(a.data.is_none());
@@ -2821,6 +2843,13 @@ mod tests {
             hint(&on(false, true), Some(&only_local)),
             Some(t("ai.hint.off"))
         );
+        // 1b. len aplikacia Claude: ziadna rada o statusline
+        let app_only = transom_config::Usage {
+            claude_desktop: true,
+            ..Default::default()
+        };
+        assert_eq!(hint(&app_only, Some(&only_local)), Some(t("ai.hint.app")));
+        assert_eq!(hint(&app_only, None), None, "este sa nezbieralo");
         // 2. zapnuty, ale most nema ziadne zaznamy / subor: statusLine nie je pripojeny
         assert_eq!(
             hint(

@@ -124,6 +124,12 @@ fn data() -> Data {
         sys: SysView {
             text: "CPU 12 % · RAM 64 % · GPU 3 % · ↓ 4,6 MB/s".into(),
             name: "System".into(),
+            parts: vec![
+                (Glyph::Cpu, "12 %".into()),
+                (Glyph::Ram, "64 %".into()),
+                (Glyph::Gpu, "3 %".into()),
+                (Glyph::Network, "↓ 4,6 MB/s".into()),
+            ],
         },
         privacy: vec![(Glyph::Search, "Mic".into(), "Microphone in use".into())],
     }

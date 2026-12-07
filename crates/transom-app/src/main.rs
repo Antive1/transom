@@ -42,6 +42,7 @@ mod periph_pop;
 mod periph_tests;
 mod pop_kit;
 mod smooth;
+mod spotify_rt;
 mod stash_notch;
 mod tiles;
 mod timer;
@@ -50,6 +51,7 @@ mod tools_pop;
 #[cfg(test)]
 mod tools_tests;
 mod weather;
+mod weather_panel;
 
 /// Testy citaju globalny jazyk (`transom_i18n::set_lang`): jazykovo zavisle testy bezia po jednom a vzdy od anglictiny.
 #[cfg(test)]
@@ -223,6 +225,8 @@ const N_BRIDGE: u32 = 20;
 const N_EQ: u32 = 21;
 /// Vysledok kontroly alebo instalacie aktualizacie.
 const N_UPDATE: u32 = 22;
+/// Spotify: novy stav srdca alebo hlasitosti (prekreslit prehravac).
+const N_SPOTIFY: u32 = 23;
 /// Druhy popoveru.
 const POP_CALENDAR: u32 = 1;
 const POP_AI: u32 = 2;
@@ -422,6 +426,8 @@ struct App {
     pending: Option<Pending>,
     /// Posledne rozlozenie kazdej listy (podla ID monitora) pre hit-testing.
     layouts: HashMap<String, Vec<Placed>>,
+    /// Obal hudby v lavej strane ostrova (vodorovny rozsah v px listy) podla monitora: klik nan otvori prehravac.
+    island_cover: HashMap<String, (i32, i32)>,
     /// Skratka vyhladavaca, o ktoru sa transom naposledy pokusil (`Some("")` = vypnuta); zlyhanie sa oznami len raz.
     hotkey_tried: Option<String>,
     /// Skratka je naozaj zaregistrovana.
@@ -579,6 +585,12 @@ struct App {
     stash: stash_notch::StashNotch,
     /// Vybezok s prehravanou hudbou (prejdenie mysou nad mediami).
     media_notch: media_notch::MediaNotch,
+    /// Spotify (srdce, hlasitost): vlakno sa spusti az pri prvej skladbe zo Spotify s pripojenym uctom.
+    spotify: Option<spotify_rt::SpotifyRt>,
+    /// Skladba (nazov, interpret), pre ktoru uz bol vyziadany stav zo Spotify; `None` = pri dalsom kresleni znova.
+    spotify_key: Option<(String, String)>,
+    /// Hlasitost pred stlmenim v Spotify (Spotify nema stlmenie: reproduktor nastavi 0 a potom vrati tuto hodnotu).
+    spotify_unmute: Option<u8>,
     /// Nahlad schranky (prejdenie mysou nad tlacidlom Schranka).
     clip_notch: clip_notch::ClipNotch,
     /// Co vybezok prave ukazuje (pri prezerani).
@@ -587,6 +599,8 @@ struct App {
     announced: Vec<i64>,
     /// Predpoved otvorena z Nastrojov: sipka spat.
     weather_back: bool,
+    /// Panel pocasia (klik na pocasie): vybrany den, ovladace.
+    weather_panel: weather_panel::WeatherPanel,
     /// Kotva posledneho otvoreneho panela (monitor, x v liste): dlazdice z Nastrojov otvaraju panely na tom istom mieste.
     popover_anchor: Option<(String, i32)>,
     /// Ostrov v strede listy (hudba, AI, kratke oznamenia) a jeho menu.
@@ -640,6 +654,7 @@ impl App {
             notice: None,
             pending: None,
             layouts: HashMap::new(),
+            island_cover: HashMap::new(),
             hotkey_tried: None,
             hotkey_ok: false,
             bar_widths: HashMap::new(),
@@ -725,11 +740,15 @@ impl App {
             bar_edit: None,
             stash: stash_notch::StashNotch::default(),
             media_notch: media_notch::MediaNotch::default(),
+            spotify: None,
+            spotify_key: None,
+            spotify_unmute: None,
             clip_notch: clip_notch::ClipNotch::default(),
             notch_view: NotchView::Stash,
             announced: Vec::new(),
             popover_anchor: None,
             weather_back: false,
+            weather_panel: weather_panel::WeatherPanel::default(),
             island: island_rt::IslandRt::default(),
             island_menu: island_menu::IslandMenu::default(),
             snip: None,
@@ -802,12 +821,14 @@ impl App {
             bu.claude_statusline,
             bu.codex_local,
             bu.grok_local,
+            bu.claude_desktop,
             bu.archive.clone(),
         ) != (
             au.claude_local,
             au.claude_statusline,
             au.codex_local,
             au.grok_local,
+            au.claude_desktop,
             au.archive.clone(),
         );
         if sources_changed {
@@ -844,6 +865,21 @@ impl App {
         }
         if before.tools.launcher != self.config.tools.launcher {
             self.sync_hotkey();
+        }
+        let (bn, an) = (&before.notch, &self.config.notch);
+        if (
+            &bn.island_mark,
+            &bn.island_label,
+            &bn.island_font,
+            &bn.island_image,
+        ) != (
+            &an.island_mark,
+            &an.island_label,
+            &an.island_font,
+            &an.island_image,
+        ) {
+            self.sync_island_look();
+            invalidate_all();
         }
         let layouts_changed =
             before.layout != self.config.layout || before.monitors != self.config.monitors;
@@ -1010,6 +1046,8 @@ impl App {
                 temp: 1.0,
                 code,
                 days: Vec::new(),
+                hours: Vec::new(),
+                sun: Vec::new(),
             });
             w.code = code;
         }
@@ -1166,6 +1204,32 @@ impl App {
 
     /// Tema panelov: tema aplikacie; na skle s vlastnou farbou podla farby skla (svetla farba = svetly vzhlad s tmavym
     /// textom aj v tmavej teme, tmava naopak).
+    /// Vzhlad kapsuly ostrova: vlastne pismo textu a vlastny obrazok (nacita sa zo suboru cez shell; chyba = logo).
+    fn sync_island_look(&mut self) {
+        let n = &self.config.notch;
+        transom_render::fonts::set_island_font(&n.island_font);
+        let img = (n.island_mark == "image")
+            .then(|| transom_platform::shellicon::picture(&n.island_image, 96))
+            .flatten()
+            .map(|p| {
+                let px = p
+                    .rgba
+                    .iter()
+                    .map(|c| transom_render::brand::Rgba {
+                        r: c[0],
+                        g: c[1],
+                        b: c[2],
+                        a: c[3],
+                    })
+                    .collect();
+                (p.w, p.h, px)
+            });
+        if n.island_mark == "image" && img.is_none() {
+            log("ostrov: vlastny obrazok sa nepodarilo nacitat (zobrazi sa logo)");
+        }
+        transom_render::scene::set_island_image(img);
+    }
+
     fn panel_theme(&self) -> Theme {
         match self
             .glass_on(false)
@@ -1658,6 +1722,8 @@ impl App {
                     transom_platform::appbar::bar_screen_x(&monitor, (x0 + x1) / 2)
                 });
                 self.media_notch.hover = None;
+                // pri kazdom otvoreni cerstvy stav zo Spotify (srdce aj hlasitost sa mohli zmenit v aplikacii)
+                self.spotify_key = None;
                 self.notch_view = view;
                 log("hudba: vybezok");
                 transom_platform::dragdrop::notch_browse_at(anchor, Some(media_notch::H_LP));
@@ -1719,6 +1785,8 @@ impl App {
             if let Some(f) = self.media_notch.seek.take() {
                 self.media_seek(f);
             }
+            self.player_volume_apply();
+            self.player_toggles_apply();
             if let Some(a) = act {
                 let out = self.act(a, None);
                 self.sound.cue(snd::Origin::Pointer, out);
@@ -2041,6 +2109,21 @@ impl App {
         }
         // mixer aplikacii a ikony aplikacii (len kym je panel otvoreny)
         self.ensure_icons();
+        self.ensure_mixer();
+        if self.bt.is_none() {
+            if let Some(n) = notifier() {
+                match transom_mixer::bt::BtService::start(std::sync::Arc::new(move || {
+                    n.notify(N_BT)
+                })) {
+                    Ok(b) => self.bt = Some(b),
+                    Err(e) => log(&format!("bluetooth: sluzbu sa nepodarilo spustit: {e}")),
+                }
+            }
+        }
+    }
+
+    /// Mixer aplikacii (spusti sa pri prvom pouziti: panel Zvuk alebo prehravac v ostrove / vo vybezku medii).
+    fn ensure_mixer(&mut self) {
         if self.mixer.is_none() {
             if let Some(n) = notifier() {
                 match transom_mixer::start_system(
@@ -2052,16 +2135,180 @@ impl App {
                 }
             }
         }
-        if self.bt.is_none() {
-            if let Some(n) = notifier() {
-                match transom_mixer::bt::BtService::start(std::sync::Arc::new(move || {
-                    n.notify(N_BT)
-                })) {
-                    Ok(b) => self.bt = Some(b),
-                    Err(e) => log(&format!("bluetooth: sluzbu sa nepodarilo spustit: {e}")),
+    }
+
+    /// Prehravac (karta Hudba v ostrove alebo vybezok medii) je prave otvoreny.
+    fn player_shown(&self) -> bool {
+        transom_platform::dragdrop::notch_browsing()
+            && (self.notch_view == NotchView::Media
+                || (self.notch_view == NotchView::Island
+                    && self.island_menu.tab == Some(island_menu::Tab::Music)))
+    }
+
+    /// Hlasitost aplikacie, ktora hra (kluc v mixeri a hodnota); spusti mixer, ak este nebezi.
+    fn player_volume(&mut self, info: &SessionInfo) -> Option<(u64, media_notch::AppVolume)> {
+        self.ensure_mixer();
+        let snap = self.mixer.as_ref()?.snapshot();
+        let a = media_notch::app_for_session(&snap.apps, &info.app_id)?;
+        Some((
+            a.key,
+            media_notch::AppVolume {
+                percent: a.volume,
+                muted: a.muted,
+            },
+        ))
+    }
+
+    /// Stav Spotify pre skladbu prehravaca: (hlasitost v Spotify, srdce). Oboje `None`, ak nehra Spotify, ucet nie je
+    /// pripojeny alebo Spotify hra inu skladbu. Pri novej skladbe (alebo otvoreni prehravaca) si vyziada novy stav.
+    fn spotify_state(
+        &mut self,
+        info: &SessionInfo,
+    ) -> (Option<media_notch::AppVolume>, Option<bool>) {
+        if !info.app_id.to_lowercase().contains("spotify") || info.title.trim().is_empty() {
+            return (None, None);
+        }
+        let key = (info.title.clone(), info.artist.clone());
+        if self.spotify_key.as_ref() != Some(&key) {
+            self.spotify_key = Some(key.clone());
+            // bez ulozeneho prihlasenia sa vlakno vobec nespusti (ziadna siet pre nepripojenych)
+            let path = transom_spotify::store::default_path();
+            if transom_spotify::status(&path) == transom_spotify::Status::NotConnected {
+                // odpojene v nastaveniach: zahodit vlakno aj jeho stav (inak by sa stare srdce vratilo)
+                self.spotify = None;
+                return (None, None);
+            }
+            if self.spotify.is_none() {
+                if let Some(n) = notifier() {
+                    log("spotify: start");
+                    self.spotify = Some(spotify_rt::SpotifyRt::start(std::sync::Arc::new(
+                        move || n.notify(N_SPOTIFY),
+                    )));
                 }
             }
+            if let Some(rt) = &self.spotify {
+                rt.sync(&key.0, &key.1);
+            }
         }
+        let Some(snap) = self.spotify.as_ref().map(|r| r.snapshot()) else {
+            return (None, None);
+        };
+        if snap.track != key || snap.uri.is_none() {
+            return (None, None);
+        }
+        (
+            snap.volume.map(|v| media_notch::AppVolume {
+                percent: v,
+                muted: v == 0,
+            }),
+            snap.liked,
+        )
+    }
+
+    /// Hlasitost a srdce pre prehravac: v Spotify (pripojenom) cez Web API, inak hlasitost aplikacie v mixeri Windows.
+    fn player_extras(
+        &mut self,
+        info: &SessionInfo,
+    ) -> (Option<media_notch::AppVolume>, Option<bool>) {
+        let (sv, like) = self.spotify_state(info);
+        let vol = sv.or_else(|| self.player_volume(info).map(|(_, v)| v));
+        (vol, like)
+    }
+
+    /// Klik na srdce, nahodne poradie alebo opakovanie v prehravaci.
+    fn player_toggles_apply(&mut self) {
+        let like = std::mem::take(&mut self.media_notch.like);
+        let shuffle = std::mem::take(&mut self.media_notch.shuffle);
+        let repeat = std::mem::take(&mut self.media_notch.repeat);
+        if like {
+            if let Some(v) = self.spotify.as_ref().and_then(|r| r.toggle_like()) {
+                log(&format!("spotify: srdce -> {v}"));
+            }
+        }
+        if !shuffle && !repeat {
+            if like {
+                transom_platform::dragdrop::invalidate_notch();
+            }
+            return;
+        }
+        let Some(s) = self.chosen_session().cloned() else {
+            return;
+        };
+        let Some(m) = &self.media else {
+            return;
+        };
+        // nahodne poradie a opakovanie idu cez Windows (prehravac ich hlasi sam, bez prihlasenia)
+        let shuffle = shuffle && s.controls.shuffle;
+        let repeat = repeat && s.controls.repeat;
+        if shuffle {
+            log(&format!("media prikaz nahodne poradie = {}", !s.shuffle));
+            m.command(&s.key, Command::Shuffle(!s.shuffle));
+        }
+        if repeat {
+            log(&format!("media prikaz opakovanie = {:?}", s.repeat.next()));
+            m.command(&s.key, Command::Repeat(s.repeat.next()));
+        }
+        // ukazat hned (prehravac potvrdi pri dalsom citani)
+        if let Some(x) = self.snapshot.sessions.iter_mut().find(|x| x.key == s.key) {
+            if shuffle {
+                x.shuffle = !s.shuffle;
+            }
+            if repeat {
+                x.repeat = s.repeat.next();
+            }
+        }
+        transom_platform::dragdrop::invalidate_notch();
+    }
+
+    /// Zmena hlasitosti / stlmenia z prehravaca: Spotify (pripojeny) cez Web API, inak mixer (aplikacia, ktora hra).
+    fn player_volume_apply(&mut self) {
+        let vol = self.media_notch.volume.take();
+        let mute = std::mem::take(&mut self.media_notch.mute);
+        if vol.is_none() && !mute {
+            return;
+        }
+        let Some(info) = self.chosen_session().cloned() else {
+            return;
+        };
+        if let (Some(cur), _) = self.spotify_state(&info) {
+            if let Some(rt) = &self.spotify {
+                if let Some(v) = vol {
+                    if v > 0 {
+                        self.spotify_unmute = None;
+                    }
+                    rt.set_volume(v);
+                }
+                if mute {
+                    // Spotify nema stlmenie: 0 a spat na predoslu hlasitost
+                    if cur.percent > 0 {
+                        self.spotify_unmute = Some(cur.percent);
+                        rt.set_volume(0);
+                    } else {
+                        rt.set_volume(self.spotify_unmute.take().unwrap_or(50));
+                    }
+                    log("spotify: stlmenie prepnute");
+                }
+                transom_platform::dragdrop::invalidate_notch();
+                return;
+            }
+        }
+        let Some((key, cur)) = self.player_volume(&info) else {
+            return;
+        };
+        if let Some(m) = &self.mixer {
+            if let Some(v) = vol {
+                m.set_volume(key, u32::from(v));
+                // posun z nuly: stlmenu aplikaciu zaroven odstlmit (inak by posuvnik nic nerobil)
+                if cur.muted && v > 0 {
+                    m.set_mute(key, false);
+                }
+            }
+            if mute {
+                log(&format!("hudba: aplikacia stlmena = {}", !cur.muted));
+                m.set_mute(key, !cur.muted);
+            }
+        }
+        transom_platform::dragdrop::invalidate_notch();
     }
 
     /// Ikony aplikacii (vyhladavac, mixer): vytvoria sa pri prvom pouziti; zlyhane nacitania sa skusia znova.
@@ -2941,6 +3188,11 @@ impl App {
         self.sync_bright(false);
         self.sync_sysmon();
         self.sync_privacy(false);
+        // mixer spusteny prehravacom: po jeho zatvoreni nebezi (ako po zatvoreni panela Zvuk)
+        if self.mixer.is_some() && popup::popover_open() != Some(POP_AUDIO) && !self.player_shown()
+        {
+            self.mixer = None;
+        }
         self.update(why, |a| {
             a.clock = clock_text(&a.config.clock);
             // proces Spotify sa kontroluje len raz za minutu (aj pri sekundovych hodinach)
@@ -3059,10 +3311,11 @@ impl App {
                 self.popover_anchor = Some((monitor_id.clone(), x));
                 self.weather_back = false;
                 let (kind, w, h) = if action == Action::WeatherOpen {
+                    self.weather_panel.reset();
                     (
                         POP_WEATHER,
-                        transom_platform::dragdrop::NOTCH_W_LP,
-                        weather::NOTCH_H_LP,
+                        weather_panel::PANEL_W_LP,
+                        weather_panel::PANEL_H_LP,
                     )
                 } else if action == Action::Calendar {
                     self.cal.reset(pclock::today());
@@ -3399,6 +3652,18 @@ impl App {
                 .and_then(|i| i.parts.get(part))
                 .and_then(|p| p.action())
         });
+        // obal hudby v ostrove: otvori aplikaciu, ktora hra (zvysok ostrova otvara jeho menu)
+        let action = match action {
+            Some(Action::Island)
+                if self
+                    .island_cover
+                    .get(monitor_id)
+                    .is_some_and(|(a, b)| x >= *a && x < *b) =>
+            {
+                Some(Action::MediaOpenSource)
+            }
+            a => a,
+        };
         // hover/stlacenie len nad klikatelnymi, povolenymi castami; prekreslit len pri zmene
         let here = match (action, hit) {
             (Some(_), Some((id, part))) => Some((monitor_id.to_string(), id, part)),
@@ -3546,6 +3811,51 @@ impl App {
     /// Volba "Zostava / Spotrebovane" v paneli AI: zapise sa do konfiguracie (znova nacitanej z disku, meni sa **len**
     /// `usage.ring_mode`, ak je subor zapisatelny), hned sa prejavi v paneli aj v kruhu v liste a ostatne procesy
     /// (okno nastaveni) sa o zmene dozvedia broadcastom.
+    /// Tlacidla miest v paneli pocasia: ulozene miesta a poloha zariadenia (ak je prave zvolena).
+    fn weather_chips(&self) -> Vec<weather_panel::PlaceChip> {
+        use transom_config::WeatherSource;
+        let cur = self.config.weather_source;
+        let mut v: Vec<weather_panel::PlaceChip> = self
+            .config
+            .weather_places
+            .iter()
+            .enumerate()
+            .map(|(i, p)| weather_panel::PlaceChip {
+                label: p.name.clone(),
+                hit: weather_panel::WxHit::Place(i),
+                active: cur == WeatherSource::Place(i),
+            })
+            .collect();
+        if cur == WeatherSource::Device {
+            v.insert(
+                0,
+                weather_panel::PlaceChip {
+                    label: t("wx.here"),
+                    hit: weather_panel::WxHit::Device,
+                    active: true,
+                },
+            );
+        }
+        v
+    }
+
+    /// Prepne miesto pocasia na liste (z panela pocasia): ulozi sa do konfiguracie a hned sa stiahne nove pocasie.
+    fn set_weather_source(&mut self, s: transom_config::WeatherSource) {
+        if self.config.weather_source == s {
+            return;
+        }
+        match transom_config::update(&self.config_path, |c| c.weather_source = s) {
+            Ok(_) => transom_platform::post_broadcast(transom_config::CHANGED_MESSAGE, 0),
+            Err(e) => log(&format!("pocasie: konfiguracia sa neulozila: {e}")),
+        }
+        log("pocasie: ine miesto z panela");
+        self.update("miesto pocasia", |a| a.config.weather_source = s);
+        self.weather_panel.select_day(0);
+        self.sync_weather();
+        popup::invalidate_popover();
+        invalidate_all();
+    }
+
     fn set_ring_mode(&mut self, m: transom_usage::limits::RingMode) {
         let v = match m {
             transom_usage::limits::RingMode::Remaining => "remaining",
@@ -4081,11 +4391,39 @@ impl App {
     }
 
     fn on_popover_pointer(&mut self, kind: u32, pointer: PointerKind, x: i32, y: i32) {
-        // predpoved otvorena z Nastrojov: sipka spat
-        if kind == POP_WEATHER && self.weather_back && pointer == PointerKind::Click {
-            let r = weather::back_rect(popup::popover_dpi() as f32 / 96.0);
-            if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h {
-                self.tools_home();
+        // panel pocasia: miesta, dni, sipka spat (otvorene z Nastrojov)
+        if kind == POP_WEATHER {
+            let h = if pointer == PointerKind::Leave {
+                None
+            } else {
+                self.weather_panel.hit(x, y)
+            };
+            let mut redraw = h != self.weather_panel.hover;
+            self.weather_panel.hover = h;
+            if pointer == PointerKind::Click {
+                use weather_panel::WxHit;
+                match h {
+                    Some(WxHit::Back) => self.tools_home(),
+                    Some(WxHit::Day(i)) => {
+                        self.weather_panel.select_day(i);
+                        redraw = true;
+                    }
+                    Some(WxHit::Earlier) => redraw |= self.weather_panel.scroll_by(-3),
+                    Some(WxHit::Later) => redraw |= self.weather_panel.scroll_by(3),
+                    Some(WxHit::Place(i)) => {
+                        self.set_weather_source(transom_config::WeatherSource::Place(i))
+                    }
+                    Some(WxHit::Device) => {
+                        self.set_weather_source(transom_config::WeatherSource::Device)
+                    }
+                    None => {}
+                }
+                if h.is_some() {
+                    self.sound.cue(snd::Origin::Popover, snd::Outcome::Done);
+                }
+            }
+            if redraw {
+                popup::invalidate_popover();
             }
             return;
         }
@@ -4428,6 +4766,15 @@ impl BarHandler for App {
         let saved = self.theme;
         if let Some((r, g, b)) = ctx.backdrop {
             self.theme = self.panel_theme().glass_pass(Color::rgb(r, g, b));
+        } else if self.config.oled.black_bg() {
+            // ochrana OLED: bez skla (tapeta by svietila), ale panely cierne ako lista - nie siva farba temy; cierne
+            // pixely na OLED nesvietia. Ovladace a karty ako na tmavom skle nad ciernou.
+            let base = if self.theme.dark {
+                self.theme
+            } else {
+                flip_theme(true)
+            };
+            self.theme = base.glass_pass(Color::rgb(0, 0, 0));
         }
         match ctx.kind {
             POP_CALENDAR => {
@@ -4450,9 +4797,17 @@ impl BarHandler for App {
             }
             POP_AI => self.paint_ai(&mut p),
             POP_WEATHER => {
-                if let Some(w) = self.weather.as_ref().and_then(|w| w.snapshot()) {
-                    weather::paint_with(&mut p, &self.theme, &w, self.weather_back);
-                }
+                let w = self.weather_now();
+                let places = self.weather_chips();
+                let back = self.weather_back;
+                self.weather_panel.paint(
+                    &mut p,
+                    &self.theme,
+                    w.as_ref(),
+                    &places,
+                    back,
+                    weather::now_unix(),
+                );
             }
             POP_AUDIO => self.paint_audio(&mut p),
             POP_PERIPH => self.paint_periph(&mut p),
@@ -4480,8 +4835,9 @@ impl BarHandler for App {
                 {
                     if let Some(info) = self.chosen_session().cloned() {
                         let art = self.art.clone();
+                        let (vol, like) = self.player_extras(&info);
                         self.media_notch
-                            .paint(&mut p, &self.theme, &info, art.as_ref());
+                            .paint(&mut p, &self.theme, &info, art.as_ref(), vol, like);
                     }
                 } else if transom_platform::dragdrop::notch_browsing() {
                     let (files, total) = self.stash_files();
@@ -4529,6 +4885,8 @@ impl BarHandler for App {
                 if attached { Rim::Attached } else { Rim::All },
             );
             st.tint_alpha = self.panel_glass_alpha();
+            // prechod: smerom dole priehladnejsie (nastavenie Pozadie > Prechod skla)
+            st.fade = (self.config.appearance.glass_fade.min(60) * 255 / 100) as u8;
             // vlastna farba listy: sklo ma jej odtien (krytie zvysene / farba upravena len natolko, aby text ostal citatelny)
             if let Some(t) = self.glass_tint(st.tint_alpha) {
                 st.tint = t.tint;
@@ -4708,6 +5066,14 @@ impl BarHandler for App {
             return;
         }
         let placed = info.placed;
+        match info.island_cover {
+            Some(c) => {
+                self.island_cover.insert(ctx.monitor_id.clone(), c);
+            }
+            None => {
+                self.island_cover.remove(&ctx.monitor_id);
+            }
+        }
         let geom = info
             .overflow
             .iter()
@@ -4817,6 +5183,7 @@ impl BarHandler for App {
             self.sync_keys();
             self.sync_bright(false);
             self.sync_sysmon();
+            self.sync_island_look();
             self.sync_privacy(false);
             self.sync_ics();
             self.sync_updates();
@@ -5089,6 +5456,12 @@ impl BarHandler for App {
                 self.tools_open = false;
                 self.library_sync();
             }
+            BarEvent::PopoverWheel { kind, delta } if *kind == POP_WEATHER => {
+                // hodinovy pas pocasia: koliesko posuva hodiny
+                if self.weather_panel.wheel(*delta) {
+                    popup::invalidate_popover();
+                }
+            }
             BarEvent::PopoverWheel { kind, delta } if *kind == POP_TOOLS => {
                 if self.tools_panel.wheel(*delta) {
                     self.glide_start();
@@ -5214,14 +5587,24 @@ impl BarHandler for App {
                     popup::invalidate_popover();
                 }
             }
+            BarEvent::Notify(N_SPOTIFY) => {
+                if self.player_shown() {
+                    transom_platform::dragdrop::invalidate_notch();
+                }
+            }
             BarEvent::Notify(N_MIXER) => {
                 if popup::popover_open() == Some(POP_AUDIO) {
                     popup::invalidate_popover();
                 }
+                if self.player_shown() {
+                    transom_platform::dragdrop::invalidate_notch();
+                }
             }
             BarEvent::PopoverClosed { kind } if *kind == POP_AUDIO => {
                 // mixer aplikacii nebezi, ked panel nie je otvoreny (zrusia sa registracie relacii)
-                self.mixer = None;
+                if !self.player_shown() {
+                    self.mixer = None;
+                }
                 self.bt = None;
             }
             BarEvent::Notify(N_LIB) => {

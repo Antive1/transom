@@ -32,8 +32,8 @@ everything itself with GDI, starts instantly, needs no runtime and keeps your da
 
 ## The island
 
-The middle of the bar is a small **island**. At rest it shows the transom mark; when something happens it grows to the sides and
-tells you about it – right where your eyes already are.
+The middle of the bar is a small **island**. At rest it shows the transom mark (or your own small image, text and font); when
+something happens it grows to the sides and tells you about it – right where your eyes already are.
 
 <p align="center">
   <img src="assets/screenshots/island-tour.webp" alt="Animation: the island at rest, a new song with title and artist, cover art and a live equalizer, the music player menu, Claude Code at work with its limit, the AI limits menu and a screenshot notice" width="840">
@@ -45,6 +45,10 @@ tells you about it – right where your eyes already are.
 </picture>
 
 - 🎵 **Music** – a new song peeks in with its title and artist, then the cover and an equalizer that moves with the sound.
+  Click the cover to open the app that plays. The player shows the cover, title and artist on top, a full-width progress
+  line with the elapsed and remaining time, shuffle and repeat, and a volume slider just for that app (its level in the
+  Windows volume mixer). Connect Spotify in *Settings > Media* (Spotify Premium) for a heart that adds the song to Liked
+  Songs and for Spotify's own volume.
 - 🤖 **AI at work** – while Claude Code or Codex is busy, the island shows its live 5-hour or weekly limit and whether the agent
   is thinking, waiting for you or done.
 - 🔔 **Notices** – a screenshot taken, text copied, a timer finished or an event starting; click to open it.
@@ -55,7 +59,7 @@ tells you about it – right where your eyes already are.
 Panels, menus and the island menu sit on **clear black glass**: your wallpaper and windows shine through a deep tint, with a soft
 sheen and a thin light rim, and panels opened from the bar flow straight out of it. The glass is drawn by transom itself (no
 grey acrylic), keeps every text readable over any background and follows Windows' *Transparency effects* switch. The bar can be
-glass too, or follow the Windows theme or your own colour.
+glass too – also fading towards the bottom – or follow the Windows theme or your own colour.
 
 <p align="center">
   <img src="assets/screenshots/desktop.png" alt="The whole desktop with transom at the top: search, the island, AI limit, volume, tools, date and weather">
@@ -76,17 +80,21 @@ glass too, or follow the Windows theme or your own colour.
 
 - 🕒 **Clock and calendar** – date, calendar popover, events from your own private ICS link (Google, Outlook).
 - 🔍 **Search** – a fast, keyboard-first launcher (**Alt+Space**): apps, files (its own instant file-name index plus the Windows index), Settings pages, notes.
-- 🔊 **Audio** – output device, system volume, per-app mixer, sound profiles, Bluetooth audio connect.
+- 🔊 **Audio** – switch the output device right in the panel, system volume (0 % really mutes), per-app mixer, sound
+  profiles, Bluetooth audio connect.
 - 🎨 **Colours** – an eyedropper with a magnifier for any pixel on the screen, HEX / RGB / HSL and a colour history.
-- 🔋 **Batteries** – green while charging, red when low – laptop battery plus wireless mice, keyboards, headsets and controllers (Bluetooth, Razer, Logitech, NuPhy,
-  standard HID).
-- 📊 **Extras** (off by default) – CPU / RAM / GPU / network, keyboard layout and Caps Lock, timer / pomodoro / stopwatch,
-  monitor brightness (DDC/CI), microphone and camera in use, weather.
-- 🤖 **AI usage** (opt-in) – token and cost estimates and plan limits from **local** Claude Code / Codex logs.
+- 🔋 **Batteries** – green while charging, red when low – laptop battery plus wireless mice, keyboards, headsets, controllers
+  and phones (Bluetooth, Razer, Logitech, NuPhy, standard HID), each with its own icon.
+- 📊 **Extras** (off by default) – CPU / RAM / GPU / network (each with its own icon), keyboard layout and Caps Lock, timer / pomodoro / stopwatch,
+  monitor brightness (DDC/CI), microphone and camera in use, weather with a 5-day forecast and every hour of the next 24 hours.
+- 🤖 **AI usage** (opt-in) – token and cost estimates and plan limits from **local** Claude Code / Codex logs, the Claude
+  plan limits the Claude desktop app records (so they stay current when you work in the app or on claude.ai), token use of
+  Grok CLI, your Claude plan (for example Max 5×) and the e-mail of each signed-in account.
 - 📥 **Tools** – stashed files (drop files on the island, drag them out later), clipboard history (opt-in), Quick Notes and a
   read-only Screenshots library.
 - 🎨 **Looks** – light, dark or any colour, Segoe UI Variable, OLED protection (pixel shift, dimmed text, auto-hide), a
-  drag-and-drop bar editor, multi-monitor, per-monitor DPI and 11 languages.
+  drag-and-drop bar editor, multi-monitor with its own items and look per display, per-monitor DPI and 11 languages.
+- 🖱️ **Small touches** – scrollbars you can grab, the bar steps back while you drag a window so Snap Layouts stay reachable.
 
 ## Performance
 
@@ -130,8 +138,9 @@ copy opens the release page instead). Turn the check or the icon off in *Setting
 
 ## Privacy
 
-No telemetry, no accounts. Network access: the update check on GitHub (can be turned off), a calendar **you** connect and the
-optional weather. Everything else is read locally and only for the features you switch on. Details: [PRIVACY.md](PRIVACY.md).
+No telemetry, no accounts. Network access: the update check on GitHub (can be turned off), a calendar **you** connect, the
+optional weather and Spotify if **you** connect it (only while the music player is open). Everything else is read locally and
+only for the features you switch on. Details: [PRIVACY.md](PRIVACY.md).
 
 ## Code signing policy
 
@@ -143,7 +152,7 @@ is being set up – see [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 | What | Where |
 |---|---|
 | Settings | `%APPDATA%\transom\config.json` (versioned; backups in `backups\`) |
-| Local data | `%LOCALAPPDATA%\transom` (stashed files, notes, clipboard history, usage cache) |
+| Local data | `%LOCALAPPDATA%\transom` (stashed files, notes, clipboard history, usage cache, the encrypted Spotify sign-in) |
 | Overrides | `TRANSOM_CONFIG` (file), `TRANSOM_DATA` (directory) |
 
 Settings can be exported and imported from *Settings → Export and import* (an allow-listed file without secrets or paths).
@@ -195,6 +204,7 @@ crates/
   transom-tools       stash, clipboard, notes, screenshots
   transom-launcher    search
   transom-usage       local AI-usage estimates
+  transom-spotify     Spotify sign-in and Web API (like, volume)
   …                   core, i18n, sound, statusline
 docs/                 design system and the (Slovak) development plan
 installer/            Inno Setup script
@@ -206,9 +216,12 @@ assets/               logo (generated from code) and README screenshots
 - Tested on one machine and one Windows build; exclusive-fullscreen games, Explorer restarts and some multi-monitor cases are only
   partly verified.
 - Screen-reader support is implemented but not yet verified with Narrator or NVDA.
-- Per-app output selection uses an undocumented Windows interface (like EarTrumpet) and may break with a Windows update.
+- Choosing the output device and per-app output use undocumented Windows interfaces (like EarTrumpet and SoundSwitch) and may
+  break with a Windows update.
 - Clipboard history is stored unencrypted on your PC (apps' "private" content is skipped).
 - AI-usage numbers are estimates, not an invoice.
+- The Spotify heart and volume need Spotify Premium and your own free app in the Spotify developer dashboard (transom has no
+  shared Spotify app). They are not yet verified with a live Spotify account.
 - Only the Slovak and English translations were reviewed by a person.
 
 The honest per-feature verification status lives in [docs/PLAN.md](docs/PLAN.md) (Slovak).

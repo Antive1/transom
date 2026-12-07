@@ -78,6 +78,8 @@ pub struct GlassStyle {
     /// Vyduty prechod do listy (px, len `Rim::Attached`): telo panela je o `flare` uzsie z kazdej strany a v hornych
     /// rohoch sa obluckom rozsiri az k okraju okna - panel "vyteka" z listy. 0 = bez neho.
     pub flare: i32,
+    /// Prechod: o kolko (0..=255 z krytia nadychu) je sklo pri spodku panela priehladnejsie nez hore; 0 = rovnomerne.
+    pub fade: u8,
 }
 
 /// Okraj panela pripojeneho k liste (tmave sklo): rovnako jasny ako spodna ciara listy, aby z nej plynulo pokracoval.
@@ -180,6 +182,7 @@ impl GlassStyle {
             lead: None,
             corner: 8,
             flare: 0,
+            fade: 0,
         }
     }
 }
@@ -448,7 +451,14 @@ fn over(px: [u32; 4], c: u32, k: u32) -> [u32; 4] {
 
 /// Pozadie skla v bode (premultiplied `[r,g,b,a]`): nadych, lesk zhora (horna polovica, linearne do nuly) a okraj.
 pub fn backdrop_at(st: &GlassStyle, x: i32, y: i32, w: i32, h: i32) -> [u32; 4] {
-    let ta = st.tint_alpha as u32;
+    // prechod: smerom dole priehladnejsie (plynule, hore plne krytie nadychu)
+    let ta = if st.fade > 0 && h > 1 {
+        let t = (y.clamp(0, h - 1) as f32 / (h - 1) as f32).powf(0.8);
+        let cut = st.tint_alpha as f32 * st.fade as f32 / 255.0 * t;
+        (st.tint_alpha as f32 - cut).round().max(0.0) as u32
+    } else {
+        st.tint_alpha as u32
+    };
     let mut px = [
         mul255(st.tint.0 as u32, ta),
         mul255(st.tint.1 as u32, ta),
@@ -691,7 +701,26 @@ mod tests {
         lead: None,
         corner: 0,
         flare: 0,
+        fade: 0,
     };
+
+    #[test]
+    fn fade_makes_the_glass_clearer_towards_the_bottom() {
+        let st = GlassStyle { fade: 80, ..ST };
+        let a = |y| backdrop_at(&st, 20, y, 100, 200)[3];
+        assert!(
+            a(1) > a(100) && a(100) > a(198),
+            "{} {} {}",
+            a(1),
+            a(100),
+            a(198)
+        );
+        // hore takmer plne krytie, dole o tretinu menej (80/255)
+        assert!(a(1) >= 170 && a(198) <= 125, "{} {}", a(1), a(198));
+        // bez prechodu rovnomerne
+        let flat = |y| backdrop_at(&ST, 20, y, 100, 200)[3];
+        assert_eq!(flat(100), flat(198));
+    }
 
     #[test]
     fn rounded_corners_are_transparent_outside_and_keep_a_continuous_rim() {

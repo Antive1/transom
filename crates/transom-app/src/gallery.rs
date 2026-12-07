@@ -556,6 +556,8 @@ mod tests {
                         temp: -2.0,
                         code: *code,
                         days: Vec::new(),
+                        hours: Vec::new(),
+                        sun: Vec::new(),
                     };
                     let view = View {
                         clock: "17:25",
@@ -612,8 +614,11 @@ mod tests {
                 next: true,
                 toggle: true,
                 seek: true,
+                shuffle: true,
+                repeat: true,
                 ..Default::default()
             },
+            shuffle: true,
             timeline: transom_core::media::Timeline {
                 start: 0,
                 end: 243 * T,
@@ -670,6 +675,8 @@ mod tests {
                 temp: -2.0,
                 code: wx.0,
                 days: Vec::new(),
+                hours: Vec::new(),
+                sun: Vec::new(),
             };
             let b = Battery {
                 percent: Some(bat.0),
@@ -774,7 +781,17 @@ mod tests {
                     if *drag {
                         n.hover = Some(crate::media_notch::Hit::Seek);
                     }
-                    n.paint(&mut sub, t, &info, Some(&art));
+                    n.paint(
+                        &mut sub,
+                        t,
+                        &info,
+                        Some(&art),
+                        Some(crate::media_notch::AppVolume {
+                            percent: 62,
+                            muted: false,
+                        }),
+                        Some(true),
+                    );
                 },
             );
             save_rgba(&dir, &format!("promo-music-{k:02}"), gw, mh, &rgba);
@@ -851,8 +868,11 @@ mod tests {
                 prev: true,
                 next: true,
                 toggle: true,
+                shuffle: true,
+                repeat: true,
                 ..Default::default()
             },
+            shuffle: true,
             timeline: transom_core::media::Timeline {
                 start: 0,
                 end: 2_430_000_000,
@@ -1013,11 +1033,19 @@ mod tests {
                             h: area.h,
                         },
                     };
+                    // platna casova os (v liste ostava bez nej): v prehravaci je vidno priebeh a casy
+                    let mut playing = media.clone();
+                    playing.timeline.last_updated = transom_core::media::now_filetime();
                     crate::media_notch::MediaNotch::default().paint(
                         &mut sub,
                         th,
-                        &media,
+                        &playing,
                         Some(&art),
+                        Some(crate::media_notch::AppVolume {
+                            percent: 62,
+                            muted: false,
+                        }),
+                        Some(true),
                     );
                 }
             };

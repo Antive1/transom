@@ -119,6 +119,11 @@ const TIMER_WX: usize = 41;
 const WM_APP_WX: u32 = 0x8000 + 41;
 /// Vysledok overenia polohy (wParam: 0 povolene, 1 zakazane, 2 nedostupne).
 const WM_APP_GEO: u32 = 0x8000 + 42;
+/// Vysledok pripojenia Spotify (z vlakna; vysledok v `SPOT_RESULT`).
+const WM_APP_SPOT: u32 = 0x8000 + 43;
+/// Vysledok pripojenia Spotify; okno ho prevezme pri `WM_APP_SPOT`.
+static SPOT_RESULT: std::sync::Mutex<Option<Result<(), transom_spotify::ConnectError>>> =
+    std::sync::Mutex::new(None);
 
 /// Posledny vysledok hladania miesta (cislo dotazu, vysledok); okno ho prevezme pri `WM_APP_WX`.
 type WxResult = (u64, Result<Vec<transom_config::WeatherPlace>, ()>);
@@ -363,6 +368,13 @@ enum Hit {
     ExMicShow,
     IcsAdd,
     IcsRemove(usize),
+    /// Spotify: otvorit Dashboard, kopirovat adresu presmerovania, pripojit (Client ID zo schranky), zrusit cakanie,
+    /// odpojit.
+    SpotDashboard,
+    SpotCopyRedirect,
+    SpotConnect,
+    SpotCancel,
+    SpotDisconnect,
     ResetAppearance,
     /// Stranka Displays: rezim (all / primary / selected), zapnutie monitora (index v `Ui.monitors`), odstranenie ulozeneho
     /// nepripojeneho monitora, identifikacia.
@@ -411,6 +423,13 @@ enum Hit {
     GlassBar,
     /// Nepriehladnost skla panelov (%).
     GlassOpacity(u32),
+    /// Prechod skla panelov (% priehladnejsie pri spodku).
+    GlassFade(u32),
+    /// Vzhlad ostrova: znacka (`logo` / `none` / `image`), vyber pisma, vratit pismo, vyber obrazka.
+    IslandMark(&'static str),
+    IslandFont,
+    IslandFontReset,
+    IslandImage,
     /// Export / import nastaveni: otvorit dialog, sekcia nahladu (index v `Section::ALL`), importovat vybrane (dvojkrokovo), zrusit nahlad.
     TransferExport,
     TransferImport,
@@ -513,13 +532,21 @@ struct Ui {
     /// Jazyk zobrazenia Windows (BCP 47) pre volbu "Podla Windows" - len sa cita.
     windows_lang: String,
     /// Natívne vstupne polia HEX, R, G, B (HWND; 0 = este nevytvorene).
-    edits: [isize; 6],
+    edits: [isize; 7],
     /// Karta pocasia (hladanie, poloha).
     wx: weather_page::WxUi,
+    /// Spotify na stranke Media.
+    spot: media_page::SpotUi,
     /// Pole hladania miesta: kde ho nakreslila stranka Doplnky (a pri akom posune), kde lezi nativne pole.
     wx_rect: Rect,
     wx_scroll: i32,
     wx_placed: Rect,
+    /// Pole textu ostrova (stranka Island): poloha z posledneho kreslenia, posun pri nom a kde naozaj lezi.
+    island_rect: Rect,
+    island_scroll: i32,
+    island_placed: Rect,
+    /// Cakajuci dialog vzhladu ostrova (spusti sa mimo vypozicky stavu): 1 = pismo, 2 = obrazok.
+    pending_island: u8,
     /// Pismo a stetec vstupnych poli (a DPI, pre ktore su vytvorene).
     edit_font: isize,
     edit_brush: isize,
@@ -621,13 +648,19 @@ fn button_kind(h: &Hit) -> (Kind, Option<char>) {
         Hit::DeleteData | Hit::ArchiveDelete | Hit::ToolsClear(_) => {
             (Kind::Destructive, Some('\u{E74D}'))
         }
-        Hit::DateAdd | Hit::TransferApply | Hit::CcConnect | Hit::WelDone => (Kind::Primary, None),
+        Hit::DateAdd | Hit::TransferApply | Hit::CcConnect | Hit::WelDone | Hit::SpotConnect => {
+            (Kind::Primary, None)
+        }
+        Hit::SpotDashboard => (Kind::Secondary, Some('\u{E8A7}')),
+        Hit::SpotCopyRedirect => (Kind::Secondary, Some('\u{E8C8}')),
         Hit::Preset(_)
         | Hit::Lang(_)
         | Hit::ThemeColor
         | Hit::DateEdit(_)
         | Hit::TextMode(_)
-        | Hit::GlassOpacity(_) => (Kind::Choice, None),
+        | Hit::GlassOpacity(_)
+        | Hit::GlassFade(_)
+        | Hit::IslandMark(_) => (Kind::Choice, None),
         Hit::TextPick => (Kind::Choice, Some('\u{E790}')),
         Hit::DateCal => (Kind::Choice, Some('\u{E787}')),
         Hit::ToolsAddFolder(_) | Hit::ToolsAddApp => (Kind::Secondary, Some('\u{E710}')),
@@ -2527,7 +2560,7 @@ impl Ui {
         y = self.card_begin(s, y);
         y = self.section(p, x0, y, w, &t("aip.sources_h"));
         let u = self.cfg.usage.clone();
-        let sources: [(u8, bool, &str, String, String); 4] = [
+        let sources: [(u8, bool, &str, String, String); 5] = [
             (
                 0,
                 u.claude_local,
@@ -2541,6 +2574,13 @@ impl Ui {
                 "aip.statusline",
                 t("aip.statusline.d1"),
                 tf("aip.statusline.d2", &[&cc::Cc::command()]),
+            ),
+            (
+                4,
+                u.claude_desktop,
+                "aip.claude_app",
+                t("aip.claude_app.d1"),
+                t("aip.claude_app.d2"),
             ),
             (
                 2,
@@ -2918,6 +2958,7 @@ impl Ui {
             }
             Page::Ai if self.date_rect.w > 0 => fields.push((self.date_rect, 4)),
             Page::Extras if self.wx_rect.w > 0 => fields.push((self.wx_rect, 5)),
+            Page::Notch if self.island_rect.w > 0 => fields.push((self.island_rect, 6)),
             _ => {}
         }
         for (r, i) in fields {
@@ -2925,7 +2966,7 @@ impl Ui {
                 continue;
             }
             // pole pocasia ma ramik zo stranky (zaobleny); ostatne jemny ramik a zaoblenie ako ovladace
-            if i == 5 {
+            if i == 5 || i == 6 {
                 let rad = (px(design::radius::CONTROL) - px(1).max(1)).max(0);
                 p.fill_round_rect(r, rad, th.placeholder);
             } else {
@@ -3210,6 +3251,23 @@ impl Ui {
                 self.art = None;
             }
             Hit::GlassOpacity(v) => self.cfg.appearance.glass_opacity = v,
+            Hit::GlassFade(v) => self.cfg.appearance.glass_fade = v,
+            Hit::IslandMark(m) => {
+                self.cfg.notch.island_mark = m.into();
+                if m == "image" && self.cfg.notch.island_image.is_empty() {
+                    // obrazok este nie je vybrany: hned otvorit vyber
+                    self.pending_island = 2;
+                }
+            }
+            Hit::IslandFont => {
+                self.pending_island = 1;
+                changed = false;
+            }
+            Hit::IslandFontReset => self.cfg.notch.island_font.clear(),
+            Hit::IslandImage => {
+                self.pending_island = 2;
+                changed = false;
+            }
             Hit::GlassBar => {
                 self.cfg.appearance.glass_bar = !self.cfg.appearance.glass_bar;
             }
@@ -3249,6 +3307,33 @@ impl Ui {
             Hit::ExMicKey(k) => self.cfg.privacy.mic_hotkey = k.to_string(),
             Hit::ExMicShow => self.cfg.privacy.always_show = !self.cfg.privacy.always_show,
             Hit::IcsAdd => changed = self.ics_add_from_clipboard(),
+            Hit::SpotDashboard => {
+                transom_platform::shellops::open_target("https://developer.spotify.com/dashboard");
+                changed = false;
+            }
+            Hit::SpotCopyRedirect => {
+                let r = transom_spotify::auth::REDIRECT_URI;
+                self.spot.msg = Some(if copy_text(r) {
+                    tf("spot.copied", &[r])
+                } else {
+                    t("spot.copy_fail")
+                });
+                changed = false;
+            }
+            Hit::SpotConnect => {
+                self.spot_connect_click();
+                changed = false;
+            }
+            Hit::SpotCancel => {
+                if let Some(c) = &self.spot.cancel {
+                    c.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                changed = false;
+            }
+            Hit::SpotDisconnect => {
+                self.spot_disconnect();
+                changed = false;
+            }
             Hit::WeatherPick(i) => changed = self.wx_pick(i),
             Hit::WeatherUse(i) => {
                 changed = self.wx_select(i.map_or(
@@ -3356,6 +3441,7 @@ impl Ui {
                     0 => u.claude_local = !u.claude_local,
                     1 => u.claude_statusline = !u.claude_statusline,
                     3 => u.grok_local = !u.grok_local,
+                    4 => u.claude_desktop = !u.claude_desktop,
                     _ => u.codex_local = !u.codex_local,
                 }
             }
@@ -3368,6 +3454,7 @@ impl Ui {
                 u.claude_statusline = false;
                 u.codex_local = false;
                 u.grok_local = false;
+                u.claude_desktop = false;
             }
             Hit::DateProvider(v) => {
                 self.form.provider = v;
@@ -3799,6 +3886,20 @@ fn place_edits(ui: &mut Ui, hwnd: HWND) {
             r.y += ui.wx_scroll - ui.scroll;
             ui.wx_placed = r;
             place_native(h, r, vp, ui.page == Page::Extras, ui.gliding);
+        }
+        // text ostrova (stranka Island): rovnako ako hladanie miesta
+        {
+            let h = HWND(ui.edits[6] as *mut _);
+            let mut r = ui.island_rect;
+            r.y += ui.island_scroll - ui.scroll;
+            ui.island_placed = r;
+            place_native(
+                h,
+                r,
+                vp,
+                ui.page == Page::Notch && ui.island_rect.w > 0,
+                ui.gliding,
+            );
         }
         for (i, r) in rects.iter().enumerate() {
             let h = HWND(ui.edits[i] as *mut _);
@@ -4355,6 +4456,44 @@ fn visible_edits(ui: &Ui) -> Vec<usize> {
 
 /// Po kliknuti alebo aktivacii klavesnicou: casovace nahladov, vstupne polia, dialog vyberu farby a titulok pri zmene jazyka.
 fn after_click(hwnd: HWND, lang_before: transom_i18n::Lang) {
+    // Spotify: pripojenie (lokalny posluchac + prehliadac) na vlakne, najviac 3 minuty; vysledok pride ako `WM_APP_SPOT`
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let start = with_ui(|ui| {
+        let id = ui.spot.start.take()?;
+        ui.spot.cancel = Some(cancel.clone());
+        Some(id)
+    })
+    .flatten();
+    if let Some(id) = start {
+        let target = hwnd.0 as isize;
+        let page = media_page::browser_page();
+        let _ = std::thread::Builder::new()
+            .name("transom-spotify-connect".into())
+            .spawn(move || {
+                let send = |r: &transom_spotify::api::Req| transom_spotify::api::https(r);
+                let r = transom_spotify::connect(
+                    &id,
+                    &send,
+                    &transom_spotify::store::default_path(),
+                    &|u| transom_platform::shellops::open_target(u),
+                    &cancel,
+                    std::time::Duration::from_secs(180),
+                    &page,
+                );
+                if let Ok(mut g) = SPOT_RESULT.lock() {
+                    *g = Some(r);
+                }
+                // SAFETY: okno moze byt medzitym zatvorene - PostMessage na neplatne okno len zlyha
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(target as *mut _)),
+                        WM_APP_SPOT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            });
+    }
     // pocasie: overenie polohy zariadenia (vlakno) a vymazanie pola hladania po pridani miesta
     if with_ui(|ui| std::mem::take(&mut ui.wx.geo_check)).unwrap_or(false) {
         let target = hwnd.0 as isize;
@@ -4435,6 +4574,7 @@ fn after_click(hwnd: HWND, lang_before: transom_i18n::Lang) {
         transfer_page::run_pending(hwnd);
         tools_page::run_pending_folder(hwnd);
         tools_page::run_pending_app(hwnd);
+        notch_page::run_pending_island(hwnd);
         if transom_i18n::lang() != lang_before {
             set_title(hwnd);
             with_ui(|ui| name_edits(ui));
@@ -4710,8 +4850,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     r.y += ui.date_scroll - ui.scroll;
                     let mut q = ui.wx_rect;
                     q.y += ui.wx_scroll - ui.scroll;
+                    let mut l = ui.island_rect;
+                    l.y += ui.island_scroll - ui.scroll;
                     if (ui.page == Page::Ai && r != ui.date_placed)
                         || (ui.page == Page::Extras && q != ui.wx_placed)
+                        || (ui.page == Page::Notch && l != ui.island_placed)
                     {
                         place_edits(ui, hwnd);
                     }
@@ -4999,6 +5142,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 LRESULT(0)
             }
+            WM_APP_SPOT => {
+                let r = SPOT_RESULT.lock().ok().and_then(|mut g| g.take());
+                if let Some(r) = r {
+                    with_ui(|ui| ui.spot_connect_done(r));
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
             WM_APP_GEO => {
                 with_ui(|ui| {
                     ui.wx.geo = match wp.0 {
@@ -5027,7 +5178,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_COMMAND => {
                 let code = ((wp.0 >> 16) & 0xFFFF) as u32;
                 let id = wp.0 & 0xFFFF;
-                if (EDIT_ID0..EDIT_ID0 + 6).contains(&id) {
+                if (EDIT_ID0..EDIT_ID0 + 7).contains(&id) {
                     let i = id - EDIT_ID0;
                     if code == EN_CHANGE {
                         // nahlad hned; ulozenie az pri Enter / Tab / strate fokusu (Esc hodnotu vrati a neulozi nic)
@@ -5223,11 +5374,16 @@ fn make_ui(loaded: transom_config::Loaded, theme: Theme, windows_lang: String) -
         arc: ArchiveUi::default(),
         chrome: ChromeState::default(),
         windows_lang,
-        edits: [0; 6],
+        edits: [0; 7],
         wx: weather_page::WxUi::default(),
+        spot: media_page::SpotUi::default(),
         wx_rect: Rect::new(0, 0, 0, 0),
         wx_scroll: 0,
         wx_placed: Rect::new(0, 0, 0, 0),
+        island_rect: Rect::new(0, 0, 0, 0),
+        island_scroll: 0,
+        island_placed: Rect::new(0, 0, 0, 0),
+        pending_island: 0,
         edit_font: 0,
         edit_brush: 0,
         edit_dpi: 0,
@@ -5657,7 +5813,7 @@ fn main() {
             apply_dwm(hwnd, &th);
         }
         // natívne vstupne polia pre HEX a RGB (zobrazuju sa len na stranke Pozadie)
-        for i in 0..6usize {
+        for i in 0..7usize {
             // bez vlastneho ramika: ramik a podklad kresli stranka (rovnaky vzhlad pocas posuvania aj po nom)
             let e = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -5681,6 +5837,7 @@ fn main() {
                     0 => 7,
                     4 => 10,
                     5 => 80,
+                    6 => transom_config::ISLAND_LABEL_MAX,
                     _ => 3,
                 })),
                 Some(LPARAM(0)),

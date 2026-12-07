@@ -27,7 +27,7 @@ use windows::Win32::UI::Shell::{
     IShellItem, IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName,
     SHDefExtractIconW, SHGetFileInfoW, SHGetStockIconInfo, ShellLink, SHFILEINFOW, SHGFI_ICON,
     SHGFI_ICONLOCATION, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHGSI_ICONLOCATION,
-    SHSTOCKICONINFO, SIID_FOLDER, SIIGBF_ICONONLY,
+    SHSTOCKICONINFO, SIID_FOLDER, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_NORMAL, HICON};
 
@@ -288,6 +288,37 @@ fn from_item(parsing: &str, px: u32) -> Option<Pixels> {
                     cy: px as i32,
                 },
                 SIIGBF_ICONONLY,
+            )
+            .ok()?;
+        let out = bitmap_pixels(hbmp);
+        let _ = DeleteObject(hbmp.into());
+        out
+    }
+}
+
+/// Obrazok zo suboru (PNG, JPG, ICO, BMP, GIF...) cez nahlad shellu Windows (`IShellItemImageFactory`, ziadny vlastny
+/// dekoder), najviac `px` x `px` so zachovanim pomeru stran. Len lokalny a plne dostupny subor.
+pub fn picture(path: &str, px: u32) -> Option<Pixels> {
+    let path = expand_env(path.trim());
+    if path.is_empty() || path.starts_with("\\\\") || !std::path::Path::new(&path).is_file() {
+        return None;
+    }
+    let w = wide(&path);
+    // SAFETY: platny retazec ukonceny nulou; `HBITMAP` sa uvolni `DeleteObject`.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(
+            PCWSTR(w.as_ptr()),
+            None::<&windows::Win32::System::Com::IBindCtx>,
+        )
+        .ok()?;
+        let f: IShellItemImageFactory = item.cast().ok()?;
+        let hbmp = f
+            .GetImage(
+                SIZE {
+                    cx: px as i32,
+                    cy: px as i32,
+                },
+                SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK,
             )
             .ok()?;
         let out = bitmap_pixels(hbmp);

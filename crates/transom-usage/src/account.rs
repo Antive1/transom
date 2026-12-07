@@ -2,7 +2,8 @@
 //! prihlaseneho uctu Claude a Codex (pri viacerych uctoch je jasne, ku ktoremu patria limity).
 //!
 //! * Claude: `.claude.json` (`CLAUDE_CONFIG_DIR` alebo `%USERPROFILE%`), z neho **len** `oauthAccount.organizationType`,
-//!   `organizationRateLimitTier` a `emailAddress`.
+//!   `organizationRateLimitTier`, `emailAddress` a `organizationUuid` (len na porovnanie so zaznamami aplikacie Claude,
+//!   aby sa limity ineho uctu nezobrazili pod tymto; nikde sa neukazuje).
 //! * Codex: `auth.json` (`CODEX_HOME` alebo `~/.codex`), z neho **len** narok `email` z `tokens.id_token` (JWT; podpis sa
 //!   neoveruje, token sa nikam neposiela ani neuklada).
 //!
@@ -79,6 +80,7 @@ fn clean_email(e: &str) -> Option<String> {
 
 type Cached = Mutex<Option<(SystemTime, (Option<String>, Option<String>))>>;
 static CLAUDE: Cached = Mutex::new(None);
+static CLAUDE_ORG: Cached = Mutex::new(None);
 static CODEX: Cached = Mutex::new(None);
 
 /// Precita subor `p` cez `parse`, ak sa od posledneho citania zmenil.
@@ -113,6 +115,28 @@ pub fn claude_plan() -> Option<String> {
 /// E-mail prihlaseneho uctu Claude Code, ak je znamy.
 pub fn claude_email() -> Option<String> {
     cached(&CLAUDE, path(), claude_from_json).1
+}
+
+/// (organizacia, -) z obsahu `.claude.json`: len `oauthAccount.organizationUuid` (rozumny identifikator).
+fn claude_org_from_json(text: &str) -> (Option<String>, Option<String>) {
+    let org = serde_json::from_str::<Value>(text).ok().and_then(|v| {
+        v.get("oauthAccount")?
+            .get("organizationUuid")?
+            .as_str()
+            .map(str::trim)
+            .filter(|o| {
+                !o.is_empty()
+                    && o.len() <= 64
+                    && o.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+            .map(str::to_string)
+    });
+    (org, None)
+}
+
+/// Organizacia, ku ktorej je prihlaseny Claude Code (na sparovanie so zaznamami aplikacie Claude), ak je znama.
+pub fn claude_org() -> Option<String> {
+    cached(&CLAUDE_ORG, path(), claude_org_from_json).0
 }
 
 fn codex_auth_path() -> Option<PathBuf> {
@@ -259,6 +283,24 @@ mod tests {
         );
         assert_eq!(codex_from_json(r#"{"tokens":{"id_token":"bad"}}"#).1, None);
         assert_eq!(b64url("YWJj").unwrap(), b"abc");
+    }
+
+    #[test]
+    fn claude_organization_is_read_and_validated() {
+        let ok = r#"{"oauthAccount":{"organizationUuid":"6100c05c-9885-4b47-9eef-f5aaeac366fb","emailAddress":"a@b.c"}}"#;
+        assert_eq!(
+            claude_org_from_json(ok).0.as_deref(),
+            Some("6100c05c-9885-4b47-9eef-f5aaeac366fb")
+        );
+        for bad in [
+            r#"{"oauthAccount":{"organizationUuid":""}}"#,
+            r#"{"oauthAccount":{"organizationUuid":"a b"}}"#,
+            r#"{"oauthAccount":{}}"#,
+            "{}",
+            "x",
+        ] {
+            assert_eq!(claude_org_from_json(bad), (None, None), "{bad}");
+        }
     }
 
     #[test]

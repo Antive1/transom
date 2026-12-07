@@ -146,6 +146,8 @@ pub enum Glyph {
     Keyboard,
     Headset,
     Controller,
+    /// Mobil (telefon pripojeny cez Bluetooth).
+    Phone,
     Device,
     /// Subor / priecinok (polozka Police v liste).
     File,
@@ -179,6 +181,8 @@ pub enum Glyph {
     WeatherClear,
     /// Pocasie: burka (blesk).
     WeatherStorm,
+    /// Pocasie: jasno v noci (mesiac).
+    WeatherNight,
     /// Pocasie: dazd / sneh - oblak, pod nim padaju kvapky / vlocky (snimka `phase` z
     /// `transom_render::scene::PRECIP_FRAMES`).
     Precip {
@@ -187,6 +191,11 @@ pub enum Glyph {
     },
     /// Stahovanie (dostupna aktualizacia).
     Download,
+    /// Systemove udaje: procesor (cip), pamat (modul), grafika (monitor), siet.
+    Cpu,
+    Ram,
+    Gpu,
+    Network,
 }
 
 /// Pruzny text: pri nedostatku miesta sa skrati (elipsa) najviac na `min_lp`; ak sa nezmesti ani to, cast sa skryje.
@@ -209,6 +218,10 @@ pub enum Tone {
 pub enum Mark {
     /// Logo transom.
     Transom,
+    /// Bez znacky (len text).
+    None,
+    /// Vlastny maly obrazok pouzivatela (nastavuje `transom_render::scene::set_island_image`).
+    Image,
     /// Znak ikony (Segoe Fluent Icons).
     Icon(char),
     /// Oranzova hviezdicka (pracuje AI).

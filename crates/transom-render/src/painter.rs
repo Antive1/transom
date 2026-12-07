@@ -75,6 +75,8 @@ pub enum Font {
     Icons,
     /// Cisla, ktore sa prekresluju na mieste (hodiny listy): klasicke Segoe UI s rovnako sirokymi cislicami.
     Tabular,
+    /// Text ostrova: vlastne pismo pouzivatela (`fonts::set_island_font`), inak ako `Ui`.
+    Island,
 }
 
 /// Styl textu. Vertikalne sa text vzdy centruje v obdlzniku, do ktoreho sa kresli.

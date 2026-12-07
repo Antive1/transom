@@ -55,7 +55,7 @@ memo!(SPARKS, 6, i32, Vec<u8>);
 memo!(MEDIA_ICONS, 16, (crate::icons::MediaIcon, i32), Vec<u8>);
 memo!(RINGS, 6, (i32, Option<u8>, bool), (Vec<u8>, Vec<u8>));
 memo!(ROUND_RECTS, 8, (i32, i32, i32), Vec<u8>);
-memo!(ART, 8, ArtKey, Vec<crate::painter::Color>);
+memo!(ART_ROUND, 8, (ArtKey, i32), Vec<crate::brand::Rgba>);
 
 /// Znacka transom `n x n` px (palety pre tmavy / svetly podklad), ako v kapsule ostrova.
 pub(crate) fn transom_mark(n: u32, dark: bool) -> Rc<Vec<crate::brand::Rgba>> {
@@ -124,23 +124,33 @@ impl PartialEq for ArtKey {
     }
 }
 
-/// [`transom_core::image::compose_square`] obalu z pamate (ako nepriehladne farby na `blit`).
-pub(crate) fn art(
+/// Obal so zaoblenymi rohmi (polomer `radius` px, vyhladene okraje): pixely s alfou na `blend_rgba`. Priehladne casti
+/// obrazka sa skladaju na `bg`, rohy su priehladne (pod nimi ostane podklad).
+pub(crate) fn art_round(
     a: &transom_core::item::ArtImage,
     size: u32,
     bg: u32,
-) -> Rc<Vec<crate::painter::Color>> {
+    radius: i32,
+) -> Rc<Vec<crate::brand::Rgba>> {
     let key = ArtKey {
         id: a.id,
         image: std::sync::Arc::downgrade(&a.image),
         size,
         bg,
     };
-    ART.with(|m| {
-        m.borrow_mut().get(key, || {
+    ART_ROUND.with(|m| {
+        m.borrow_mut().get((key, radius), || {
+            let n = size.max(1) as i32;
+            let cov = crate::icons::round_rect_coverage(n, n, radius.max(0) as f32);
             transom_core::image::compose_square(&a.image, size, bg)
                 .into_iter()
-                .map(crate::painter::Color::hex)
+                .zip(cov)
+                .map(|(c, a)| crate::brand::Rgba {
+                    r: (c >> 16) as u8,
+                    g: (c >> 8) as u8,
+                    b: c as u8,
+                    a,
+                })
                 .collect()
         })
     })
@@ -226,11 +236,10 @@ mod tests {
             id: 1,
             image: Arc::new(Image::solid(8, 8, 0x00FF00)),
         };
-        let red = crate::painter::Color::rgb(255, 0, 0);
-        let green = crate::painter::Color::rgb(0, 255, 0);
-        assert!(art(&a, 4, 0).iter().all(|c| *c == red));
-        assert!(art(&b, 4, 0).iter().all(|c| *c == green));
-        assert!(art(&a, 4, 0).iter().all(|c| *c == red));
+        let rgb = |c: &crate::brand::Rgba| (c.r, c.g, c.b);
+        assert!(art_round(&a, 4, 0, 0).iter().all(|c| rgb(c) == (255, 0, 0)));
+        assert!(art_round(&b, 4, 0, 0).iter().all(|c| rgb(c) == (0, 255, 0)));
+        assert!(art_round(&a, 4, 0, 0).iter().all(|c| rgb(c) == (255, 0, 0)));
         // iny podklad = iny vysledok (polopriehladny obal)
         let half = ArtImage {
             id: 2,
@@ -240,13 +249,21 @@ mod tests {
                 px: vec![0x8000_0000; 4],
             }),
         };
-        assert_ne!(*art(&half, 2, 0xFFFFFF), *art(&half, 2, 0));
-        assert_eq!(
-            *art(&half, 2, 0x123456),
-            transom_core::image::compose_square(&half.image, 2, 0x123456)
-                .into_iter()
-                .map(crate::painter::Color::hex)
-                .collect::<Vec<_>>()
+        assert_ne!(
+            *art_round(&half, 2, 0xFFFFFF, 0),
+            *art_round(&half, 2, 0, 0)
         );
+        let flat: Vec<u32> = art_round(&half, 2, 0x123456, 0)
+            .iter()
+            .map(|c| (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b))
+            .collect();
+        assert_eq!(
+            flat,
+            transom_core::image::compose_square(&half.image, 2, 0x123456)
+        );
+        // iny polomer = ine okraje (rohy priehladne), stred zostava
+        let r = art_round(&b, 8, 0, 4);
+        assert!(r[0].a < 255 && r[8 * 4 + 4].a == 255);
+        assert_ne!(*r, *art_round(&b, 8, 0, 0));
     }
 }

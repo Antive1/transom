@@ -59,6 +59,76 @@ fn island_text(theme: &Theme, strong: bool) -> TextStyle {
     }
 }
 
+/// Text na kapsule ostrova (nazov): vlastne pismo pouzivatela, ak je nastavene.
+fn island_label_text(theme: &Theme) -> TextStyle {
+    TextStyle {
+        font: Font::Island,
+        ..island_text(theme, false)
+    }
+}
+
+/// Vlastny obrazok znacky ostrova (`Mark::Image`): sirka, vyska a nepremultiplikovane pixely.
+type IslandImage = (u32, u32, Vec<Rgba>);
+static ISLAND_IMAGE: std::sync::RwLock<Option<IslandImage>> = std::sync::RwLock::new(None);
+
+/// Nastavi vlastny obrazok znacky ostrova (`None` = ziadny; namiesto neho logo transom).
+pub fn set_island_image(img: Option<(u32, u32, Vec<Rgba>)>) {
+    let img = img.filter(|(w, h, px)| *w > 0 && *h > 0 && px.len() == (*w * *h) as usize);
+    if let Ok(mut g) = ISLAND_IMAGE.write() {
+        *g = img;
+    }
+}
+
+/// Obrazok zmenseny (priemer plochy) na stvorec `n` x `n`, so zachovanim pomeru stran (vystredeny, okraje priehladne).
+fn island_image_scaled(n: u32) -> Option<Vec<Rgba>> {
+    let g = ISLAND_IMAGE.read().ok()?;
+    let (w, h, px) = g.as_ref()?;
+    let (w, h) = (*w, *h);
+    let side = w.max(h) as f32;
+    let (ox, oy) = ((side - w as f32) / 2.0, (side - h as f32) / 2.0);
+    let k = side / n as f32;
+    let mut out = Vec::with_capacity((n * n) as usize);
+    for j in 0..n {
+        for i in 0..n {
+            let (x0, y0) = (i as f32 * k - ox, j as f32 * k - oy);
+            let (mut a, mut r, mut gg, mut b, mut cnt) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            let steps = (k.ceil() as u32).clamp(1, 8);
+            for sy in 0..steps {
+                for sx in 0..steps {
+                    let x = x0 + (sx as f32 + 0.5) * k / steps as f32;
+                    let y = y0 + (sy as f32 + 0.5) * k / steps as f32;
+                    cnt += 1;
+                    if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 {
+                        continue;
+                    }
+                    let c = px[(y as u32 * w + x as u32) as usize];
+                    let ca = u32::from(c.a);
+                    a += ca;
+                    r += u32::from(c.r) * ca;
+                    gg += u32::from(c.g) * ca;
+                    b += u32::from(c.b) * ca;
+                }
+            }
+            let px_out = match (r.checked_div(a), gg.checked_div(a), b.checked_div(a)) {
+                (Some(r), Some(g), Some(b)) => Rgba {
+                    r: r as u8,
+                    g: g as u8,
+                    b: b as u8,
+                    a: (a / cnt) as u8,
+                },
+                _ => Rgba {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                },
+            };
+            out.push(px_out);
+        }
+    }
+    Some(out)
+}
+
 /// Sirka obsahu strany (px).
 fn seg_width(p: &mut dyn Painter, theme: &Theme, s: &Seg, scale: f32) -> i32 {
     match s {
@@ -93,13 +163,20 @@ fn seg_width(p: &mut dyn Painter, theme: &Theme, s: &Seg, scale: f32) -> i32 {
 fn island_pill_width(
     p: &mut dyn Painter,
     theme: &Theme,
+    mark: Mark,
     label: &str,
     badge: &str,
     scale: f32,
 ) -> i32 {
-    let mut w = 2 * px(ISLAND_PILL_PAD, scale) + px(ISLAND_MARK, scale);
+    let has_mark = mark != Mark::None;
+    let mut w = 2 * px(ISLAND_PILL_PAD, scale) + if has_mark { px(ISLAND_MARK, scale) } else { 0 };
     if !label.is_empty() {
-        w += px(ISLAND_GAP, scale) + p.measure_text(label, &island_text(theme, false)).w;
+        let gap = if has_mark { px(ISLAND_GAP, scale) } else { 0 };
+        w += gap + p.measure_text(label, &island_label_text(theme)).w;
+    }
+    if !has_mark && label.is_empty() {
+        // prazdna kapsula: aspon velkost znacky (da sa na nu kliknut)
+        w += px(ISLAND_MARK, scale);
     }
     if !badge.is_empty() {
         w += px(ISLAND_GAP, scale) + badge_width(p, theme, badge, scale);
@@ -120,6 +197,7 @@ fn island_width(p: &mut dyn Painter, theme: &Theme, part: &Part, scale: f32) -> 
     let Part::Island {
         left,
         right,
+        mark,
         label,
         badge,
         ..
@@ -133,7 +211,7 @@ fn island_width(p: &mut dyn Painter, theme: &Theme, part: &Part, scale: f32) -> 
     } else {
         0
     };
-    let pill = island_pill_width(p, theme, label, badge, scale);
+    let pill = island_pill_width(p, theme, *mark, label, badge, scale);
     (side, pill + 2 * (side + gap))
 }
 
@@ -179,6 +257,16 @@ pub fn eq_level(bar: usize, t: f32, playing: bool) -> f32 {
         + 0.25 * (t * (5.1 + b * 1.3) + b * 1.7).sin()
         + 0.2 * (t * (8.3 + b * 0.7) + b * 0.9).sin();
     v.clamp(0.12, 1.0)
+}
+
+/// Obalka ekvalizera: stred plny, k okrajom nizsie (stlpec `i` z `n`).
+fn eq_envelope(i: usize, n: usize) -> f32 {
+    if n <= 1 {
+        return 1.0;
+    }
+    let c = (n - 1) as f32 / 2.0;
+    let d = ((i as f32 - c) / c).abs();
+    1.0 - 0.45 * d * d
 }
 
 /// Strana ostrova v `r`: text pri kapsule (`toward_right` = zarovnany doprava, k nej), obal, ekvalizer.
@@ -303,34 +391,43 @@ fn paint_seg(
             color,
             playing,
         } => {
-            let bars = 5;
-            let bw = px(3.0, scale).max(2);
+            // stlpce rastu od vodorovneho stredu nahor aj nadol (symetricka vlna); stredne stlpce su vyssie, krajne
+            // nizsie, takze ekvalizer pôsobí ako jeden tvar; pozastavene = rad bodiek
+            let bars = levels.len() as i32;
+            let bw = px(2.0, scale).max(2);
             let gap = px(2.0, scale).max(1);
-            let full = px(14.0, scale);
+            let full = px(16.0, scale).min(r.h);
             let total = bars * bw + (bars - 1) * gap;
             let x0 = if toward_right { r.x + r.w - total } else { r.x };
-            let base = r.y + (r.h + full) / 2;
+            let mid = r.y + r.h / 2;
             let c = match (color, playing) {
                 (_, false) => theme.muted,
                 (Some((r, g, b)), true) => Color::rgb(*r, *g, *b),
                 (None, true) => theme.accent,
             };
-            for i in 0..bars {
-                let lv = levels[i as usize] as f32 / 255.0;
-                let h = ((full as f32) * lv).round().max(px(2.0, scale) as f32) as i32;
-                p.fill_round_rect(Rect::new(x0 + i * (bw + gap), base - h, bw, h), bw / 2, c);
+            for (i, lv) in levels.iter().enumerate() {
+                let lv = eq_envelope(i, levels.len()) * (*lv as f32 / 255.0);
+                let h = ((full as f32) * lv).round().max(bw as f32) as i32;
+                let x = x0 + i as i32 * (bw + gap);
+                p.fill_round_rect(Rect::new(x, mid - h / 2, bw, h), bw / 2, c);
             }
         }
     }
 }
 
-/// Obal zmenseny na `size x size` px a zlozeny na podklad `bg` (`0xRRGGBB`), z malej pamate (posledne obaly): na `blit`.
-pub fn cover_pixels(
+/// Obal `size x size` px so zaoblenymi rohmi (polomer `radius` px): na `blend_rgba` (rohy ostanu priehladne).
+pub fn cover_rounded(
     art: &transom_core::item::ArtImage,
     size: u32,
     bg: u32,
-) -> std::rc::Rc<Vec<Color>> {
-    crate::memo::art(art, size, bg)
+    radius: i32,
+) -> std::rc::Rc<Vec<Rgba>> {
+    crate::memo::art_round(art, size, bg, radius)
+}
+
+/// Polomer zaoblenia obalu velkosti `n` px (asi petina strany, ako ikony aplikacii).
+pub fn cover_radius(n: i32) -> i32 {
+    (n as f32 * 0.2).round() as i32
 }
 
 /// Logo AI (vlastna kresba): Claude oranzova hviezdicka, Codex ">_" v zaoblenom stvorci.
@@ -361,8 +458,11 @@ fn paint_cover(
     scale: f32,
 ) {
     match art {
-        Some(img) => p.blit(a, &crate::memo::art(img, a.w as u32, rgb(bg))),
-        None => p.fill_round_rect(a, px(4.0, scale), theme.placeholder),
+        Some(img) => p.blend_rgba(
+            a,
+            &crate::memo::art_round(img, a.w as u32, rgb(bg), cover_radius(a.w)),
+        ),
+        None => p.fill_round_rect(a, cover_radius(a.w).max(px(3.0, scale)), theme.placeholder),
     }
 }
 
@@ -374,6 +474,12 @@ fn paint_mark(p: &mut dyn Painter, theme: &Theme, m: Mark, r: Rect) {
             p.blend_rgba(r, &pix);
         }
         Mark::Spark => p.blend_mask(r, &crate::memo::spark(r.w), Color::rgb(0xD9, 0x77, 0x57)),
+        Mark::None => {}
+        Mark::Image => match island_image_scaled(r.w.max(1) as u32) {
+            Some(pix) => p.blend_rgba(r, &pix),
+            // obrazok sa nepodarilo nacitat: logo transom
+            None => paint_mark(p, theme, Mark::Transom, r),
+        },
         Mark::Icon(c) => {
             let st = TextStyle {
                 font: Font::Icons,
@@ -557,6 +663,8 @@ pub fn glyph_char(g: Glyph) -> char {
         Glyph::Keyboard => '\u{E765}',
         Glyph::Headset => '\u{E95B}',
         Glyph::Controller => '\u{E7FC}',
+        // Segoe Fluent Icons: CellPhone
+        Glyph::Phone => '\u{E8EA}',
         Glyph::Device => '\u{E772}',
         // Segoe Fluent Icons: Page, Folder
         Glyph::File => '\u{E7C3}',
@@ -584,9 +692,16 @@ pub fn glyph_char(g: Glyph) -> char {
         // Segoe Fluent Icons: Cloud (aj oblak nad dazdom / snehom), Brightness (slnko), LightningBolt
         Glyph::Weather | Glyph::Precip { .. } => '\u{E753}',
         Glyph::WeatherClear => '\u{E706}',
+        // Segoe Fluent Icons: QuietHours (mesiac)
+        Glyph::WeatherNight => '\u{E708}',
         Glyph::WeatherStorm => '\u{E945}',
         // Segoe Fluent Icons: Download
         Glyph::Download => '\u{E896}',
+        // Segoe Fluent Icons: Processing (cip), Memory (modul), TVMonitor, NetworkTower (sietove pripojenie)
+        Glyph::Cpu => '\u{E950}',
+        Glyph::Ram => '\u{E964}',
+        Glyph::Gpu => '\u{E7F4}',
+        Glyph::Network => '\u{E968}',
     }
 }
 
@@ -819,6 +934,11 @@ fn media_icon(g: Glyph) -> Option<MediaIcon> {
         | Glyph::Keyboard
         | Glyph::Headset
         | Glyph::Controller
+        | Glyph::Phone
+        | Glyph::Cpu
+        | Glyph::Ram
+        | Glyph::Gpu
+        | Glyph::Network
         | Glyph::Device
         | Glyph::File
         | Glyph::Folder
@@ -838,6 +958,7 @@ fn media_icon(g: Glyph) -> Option<MediaIcon> {
         | Glyph::Focus
         | Glyph::Weather
         | Glyph::WeatherClear
+        | Glyph::WeatherNight
         | Glyph::WeatherStorm
         | Glyph::Precip { .. }
         | Glyph::Download => None,
@@ -872,6 +993,8 @@ pub struct TextOverflow {
 pub struct RenderInfo {
     pub placed: Vec<Placed>,
     pub overflow: Vec<TextOverflow>,
+    /// Vodorovny rozsah obalu (pripadne s nazvom) v lavej strane ostrova, ak tam je: klik nan otvori prehravac.
+    pub island_cover: Option<(i32, i32)>,
 }
 
 /// Je cast kandidatom na posuv? Len nazov skladby (flexibilny text v polozke Media).
@@ -993,6 +1116,7 @@ pub fn render_bar_with(
     let pad = px(metrics.text_pad_lp as f32, scale);
     let inset = px(HOVER_INSET_LP, scale);
     let mut overflow = Vec::new();
+    let mut island_cover = None;
     let dirty = p.clip_box();
     // jemne oddelovace medzi susednymi polozkami tej istej skupiny (vlavo / stred / vpravo)
     if !ui.no_lines {
@@ -1032,6 +1156,16 @@ pub fn render_bar_with(
             continue;
         };
         let rect = Rect::new(pl.x, 0, pl.w, size.h);
+        // obal v lavej strane ostrova (aj ked sa cast prave neprekresluje): klik nan otvori prehravac
+        if let Part::Island {
+            left: Seg::Art(_) | Seg::Cover { .. },
+            ..
+        } = part
+        {
+            let (side, total) = island_width(p, theme, part, scale);
+            let x0 = pl.x + (pl.w - total) / 2;
+            island_cover = Some((x0, x0 + side));
+        }
         // cast mimo orezavacej oblasti sa nekresli (pretecenie textu sa vsak hlasi vzdy: animacia ho potrebuje)
         let visible = dirty.is_none_or(|d| {
             rect.x < d.x + d.w
@@ -1160,8 +1294,11 @@ pub fn render_bar_with(
                 let n = (size.h - 2 * px(ART_INSET_LP, scale)).clamp(1, pl.w.max(1));
                 let r = Rect::new(pl.x + (pl.w - n) / 2, (size.h - n) / 2, n, n);
                 match art {
-                    Some(a) => p.blit(r, &crate::memo::art(a, n as u32, rgb(bg))),
-                    None => p.fill_rect(r, theme.placeholder),
+                    Some(a) => p.blend_rgba(
+                        r,
+                        &crate::memo::art_round(a, n as u32, rgb(bg), cover_radius(n)),
+                    ),
+                    None => p.fill_round_rect(r, cover_radius(n), theme.placeholder),
                 }
             }
             Part::Text { text, tone, .. } => {
@@ -1279,7 +1416,7 @@ pub fn render_bar_with(
                 } else {
                     0
                 };
-                let pw = island_pill_width(p, theme, label, badge, scale);
+                let pw = island_pill_width(p, theme, *mark, label, badge, scale);
                 let ph = px(ISLAND_PILL_H, scale);
                 let pill = Rect::new(x0 + side + gap, (size.h - ph) / 2, pw, ph);
                 let row = |x: i32| Rect::new(x, 0, side, size.h);
@@ -1294,11 +1431,15 @@ pub fn render_bar_with(
                 p.fill_round_rect(pill, ph / 2, pill_fill);
                 let m = px(ISLAND_MARK, scale);
                 let mut x = pill.x + px(ISLAND_PILL_PAD, scale);
-                paint_mark(p, theme, *mark, Rect::new(x, pill.y + (ph - m) / 2, m, m));
-                x += m;
+                if *mark != Mark::None {
+                    paint_mark(p, theme, *mark, Rect::new(x, pill.y + (ph - m) / 2, m, m));
+                    x += m;
+                }
                 if !label.is_empty() {
-                    x += px(ISLAND_GAP, scale);
-                    let st = island_text(theme, false);
+                    if *mark != Mark::None {
+                        x += px(ISLAND_GAP, scale);
+                    }
+                    let st = island_label_text(theme);
                     let tw = p.measure_text(label, &st).w;
                     p.draw_text(label, Rect::new(x, pill.y, tw, ph), &st);
                     x += tw;
@@ -1371,7 +1512,11 @@ pub fn render_bar_with(
             }
         }
     }
-    RenderInfo { placed, overflow }
+    RenderInfo {
+        placed,
+        overflow,
+        island_cover,
+    }
 }
 
 #[cfg(test)]
@@ -1390,6 +1535,8 @@ mod tests {
         /// Orezavacia oblast, ktoru ohlasi `clip_box` (len v testoch).
         clip: Option<Rect>,
         blits: Vec<(Rect, Vec<Color>)>,
+        /// Polopriehladne obrazky (`blend_rgba`; aj `fill_round_rect` cez masku).
+        rgba: Vec<(Rect, Vec<crate::brand::Rgba>)>,
     }
 
     impl Painter for Rec {
@@ -1424,6 +1571,9 @@ mod tests {
                 "blit: zly pocet pixelov"
             );
             self.blits.push((rect, pixels.to_vec()));
+        }
+        fn blend_rgba(&mut self, rect: Rect, pixels: &[crate::brand::Rgba]) {
+            self.rgba.push((rect, pixels.to_vec()));
         }
     }
 
@@ -1949,19 +2099,31 @@ mod tests {
         let t = Theme::dark();
         let mut p = rec(600);
         render_bar(&mut p, &t, &media(true, None), none());
-        assert!(p
-            .fills
-            .iter()
-            .any(|(r, c)| *c == t.placeholder && r.w == 22 && r.h == 22));
+        // zastupny stvorec so zaoblenymi rohmi (stred plny, roh priehladny)
+        let rgb = |c: &crate::brand::Rgba| Color::rgb(c.r, c.g, c.b);
+        let center = 11 * 22 + 11;
+        assert!(p.rgba.iter().any(|(r, px)| r.w == 22
+            && r.h == 22
+            && rgb(&px[center]) == t.placeholder
+            && px[center].a == 255
+            && px[0].a < 255));
         let art = ArtImage {
             id: 1,
             image: std::sync::Arc::new(transom_core::image::Image::solid(96, 96, 0xFF8800)),
         };
         let mut p = rec(600);
         render_bar(&mut p, &t, &media(true, Some(art)), none());
-        assert!(!p.fills.iter().any(|(_, c)| *c == t.placeholder));
-        let (r, px) = &p.blits[0];
-        assert_eq!((r.w, r.h, r.y), (22, 22, 3));
-        assert!(px.iter().all(|c| *c == Color::hex(0xFF8800)));
+        assert!(!p
+            .rgba
+            .iter()
+            .any(|(r, px)| r.w == 22 && rgb(&px[center]) == t.placeholder));
+        let (r, px) = p
+            .rgba
+            .iter()
+            .find(|(r, _)| r.w == 22 && r.h == 22)
+            .expect("obal");
+        assert_eq!(r.y, 3);
+        assert!(px.iter().all(|c| rgb(c) == Color::hex(0xFF8800)));
+        assert!(px[center].a == 255 && px[0].a < 255, "zaoblene rohy");
     }
 }

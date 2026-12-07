@@ -14,6 +14,8 @@ pub enum Kind {
     Keyboard,
     Headset,
     Controller,
+    /// Telefon (Bluetooth).
+    Phone,
     #[default]
     Other,
 }
@@ -266,8 +268,60 @@ pub fn kind_from_name(name: &str) -> Kind {
         "hyperx",
     ]) {
         Kind::Headset
+    } else if has(&[
+        "iphone", "phone", "galaxy", "pixel", "redmi", "xiaomi", "oneplus", "huawei", "honor",
+        "motorola", "nokia", "poco",
+    ]) {
+        Kind::Phone
     } else {
         Kind::Other
+    }
+}
+
+/// Druh podla kategorie kontajnera zariadenia Windows (`DEVPKEY_DeviceContainer_Category`, napr.
+/// `Input.Gaming.Gamepad`, `Audio.Headphone`, `Communication.Phone...`); podla nej vybera ikonu aj Windows.
+pub fn kind_from_category(cat: &str) -> Option<Kind> {
+    let c = cat.to_ascii_lowercase();
+    Some(
+        if c.contains("gaming") || c.contains("gamepad") || c.contains("joystick") {
+            Kind::Controller
+        } else if c.contains("keyboard") {
+            Kind::Keyboard
+        } else if c.contains("mouse") || c.contains("pointing") || c.contains("touchpad") {
+            Kind::Mouse
+        } else if c.contains("headphone")
+            || c.contains("headset")
+            || c.contains("speaker")
+            || c.contains("audio")
+        {
+            Kind::Headset
+        } else if c.contains("phone") {
+            Kind::Phone
+        } else {
+            return None;
+        },
+    )
+}
+
+/// Druh podla triedy Bluetooth zariadenia (Class of Device, `DEVPKEY_Bluetooth_ClassOfDevice`; Bluetooth Assigned
+/// Numbers): hlavna trieda v bitoch 8-12 (2 = telefon, 4 = zvuk, 5 = periferia), pri periferii podtrieda (klavesnica,
+/// mys, herny ovladac). Nezname / bez triedy = `None`.
+pub fn kind_from_cod(cod: u32) -> Option<Kind> {
+    let major = (cod >> 8) & 0x1F;
+    let minor = (cod >> 2) & 0x3F;
+    match major {
+        0x02 => Some(Kind::Phone),
+        0x04 => Some(Kind::Headset),
+        0x05 => {
+            // bity 6-7 podtriedy: klavesnica / ukazovacie zariadenie; nizsie bity: joystick, gamepad
+            match (minor >> 4, minor & 0x0F) {
+                (_, 0x01 | 0x02) => Some(Kind::Controller),
+                (0x01 | 0x03, _) => Some(Kind::Keyboard),
+                (0x02, _) => Some(Kind::Mouse),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

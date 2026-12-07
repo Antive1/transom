@@ -25,6 +25,7 @@ fn main() {
         codex_dir: Some(home.join(".codex")),
         grok_dir: None,
         statusline_file: None,
+        claude_desktop_file: None,
         // `--archive SUBOR`: zluci denne sucty do archivu v danom subore (overenie; skutocny archiv sa nepouzije)
         archive: args
             .iter()

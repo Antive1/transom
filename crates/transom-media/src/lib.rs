@@ -57,7 +57,7 @@ fn due_follow_ups(f: &mut Vec<(Instant, String)>, now: Instant) -> Vec<String> {
     due
 }
 use transom_core::media::{
-    resolve_art, stable_state, Controls, Fetched, PlayState, SessionInfo, Timeline,
+    resolve_art, stable_state, Controls, Fetched, PlayState, Repeat, SessionInfo, Timeline,
 };
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
@@ -90,6 +90,9 @@ pub enum Command {
     Prev,
     /// Presun na poziciu (jednotky 100 ns ako casova os relacie, absolutne - vratane `start`).
     Seek(i64),
+    /// Zapnut / vypnut nahodne poradie.
+    Shuffle(bool),
+    Repeat(Repeat),
 }
 
 /// Posledny znamy stav vsetkych session.
@@ -275,8 +278,19 @@ fn read(sub: &Sub) -> (SessionInfo, Option<Props>) {
                 next: c.IsNextEnabled().unwrap_or(false),
                 prev: c.IsPreviousEnabled().unwrap_or(false),
                 seek: c.IsPlaybackPositionEnabled().unwrap_or(false),
+                shuffle: c.IsShuffleEnabled().unwrap_or(false),
+                repeat: c.IsRepeatEnabled().unwrap_or(false),
             };
         }
+        info.shuffle = pi
+            .IsShuffleActive()
+            .and_then(|r| r.Value())
+            .unwrap_or(false);
+        info.repeat = match pi.AutoRepeatMode().and_then(|r| r.Value()).map(|m| m.0) {
+            Ok(1) => Repeat::Track,
+            Ok(2) => Repeat::List,
+            _ => Repeat::Off,
+        };
     }
     if let Ok(t) = s.GetTimelineProperties() {
         info.timeline = Timeline {
@@ -373,6 +387,14 @@ fn run_command(subs: &[Sub], key: &str, cmd: Command) -> bool {
         Command::Next => s.TrySkipNextAsync().and_then(|a| a.join()),
         Command::Prev => s.TrySkipPreviousAsync().and_then(|a| a.join()),
         Command::Seek(t) => s.TryChangePlaybackPositionAsync(t).and_then(|a| a.join()),
+        Command::Shuffle(on) => s.TryChangeShuffleActiveAsync(on).and_then(|a| a.join()),
+        Command::Repeat(r) => s
+            .TryChangeAutoRepeatModeAsync(windows::Media::MediaPlaybackAutoRepeatMode(match r {
+                Repeat::Off => 0,
+                Repeat::Track => 1,
+                Repeat::List => 2,
+            }))
+            .and_then(|a| a.join()),
     };
     r.unwrap_or(false)
 }

@@ -1,7 +1,7 @@
 //! Pocasie (volitelne, predvolene vypnute): mesto zadane v nastaveniach -> suradnice a predpoved z Open-Meteo
 //! (open-meteo.com, bez kluca a uctu). Odosiela sa len nazov mesta a z neho zistene suradnice; nic sa nelogue okrem
 //! uspechu / chyby. Stahuje sa na vlastnom vlakne kazdych 30 minut. Polozka lisaty ukaze teplotu a stav, vybezok
-//! predpoved na 3 dni.
+//! predpoved na 5 dni a panel (klik) aj priebeh vybraneho dna po hodinach s pravdepodobnostou zrazok.
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,11 +14,39 @@ const REFRESH: Duration = Duration::from_secs(30 * 60);
 const MAX_BYTES: usize = 256 * 1024;
 
 /// Den predpovede.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Day {
     pub code: u32,
     pub max: f64,
     pub min: f64,
+    /// Datum (miestny cas miesta), ak ho odpoved obsahuje.
+    pub date: Option<transom_core::clock::Ymd>,
+    /// Najvyssia pravdepodobnost zrazok v dni (%).
+    pub precip: Option<u32>,
+}
+
+/// Hodina predpovede (miestny cas miesta).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hour {
+    pub date: transom_core::clock::Ymd,
+    pub hour: u32,
+    /// Unix sekundy zaciatku hodiny.
+    pub ts: i64,
+    pub temp: f64,
+    pub code: u32,
+    /// Pravdepodobnost zrazok (%).
+    pub precip: Option<u32>,
+}
+
+/// Pocet dni predpovede.
+pub const DAYS: usize = 5;
+
+/// Datum z ISO retazca `YYYY-MM-DD...`.
+fn ymd_of(s: &str) -> Option<transom_core::clock::Ymd> {
+    let y = s.get(0..4)?.parse().ok()?;
+    let m = s.get(5..7)?.parse().ok()?;
+    let d = s.get(8..10)?.parse().ok()?;
+    Some(transom_core::clock::Ymd::new(y, m, d))
 }
 
 /// Snimka pocasia.
@@ -28,6 +56,25 @@ pub struct Weather {
     pub temp: f64,
     pub code: u32,
     pub days: Vec<Day>,
+    /// Predpoved po hodinach (vsetky dni predpovede).
+    pub hours: Vec<Hour>,
+    /// Vychod a zapad slnka (Unix sekundy) pre dni predpovede; z nich sa urci den / noc aj medzi obnovami.
+    pub sun: Vec<(i64, i64)>,
+}
+
+/// Je v case `now` (Unix sekundy) v mieste pocasia den? Bez casov slnka = den.
+pub fn is_day(w: &Weather, now: i64) -> bool {
+    if w.sun.is_empty() {
+        return true;
+    }
+    w.sun.iter().any(|&(rise, set)| now >= rise && now < set)
+}
+
+/// Aktualny cas (Unix sekundy).
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Pada dazd / sneh (kod WMO)? `Some(true)` = sneh, `Some(false)` = dazd alebo mrholenie, `None` = nic nepada.
@@ -41,10 +88,11 @@ pub fn precip(code: u32) -> Option<bool> {
 
 /// Ikona polozky na liste podla stavu: slnko, oblak, blesk, alebo oblak s padajucimi kvapkami / vlockami (snimka
 /// `phase`).
-pub fn glyph(code: u32, phase: u8) -> transom_core::item::Glyph {
+pub fn glyph(code: u32, phase: u8, day: bool) -> transom_core::item::Glyph {
     use transom_core::item::Glyph;
     match (code, precip(code)) {
         (_, Some(snow)) => Glyph::Precip { snow, phase },
+        (0, _) if !day => Glyph::WeatherNight,
         (0, _) => Glyph::WeatherClear,
         (95..=99, _) => Glyph::WeatherStorm,
         _ => Glyph::Weather,
@@ -95,31 +143,91 @@ pub fn parse_forecast(json: &str, place: &str) -> Option<Weather> {
         arr("temperature_2m_max"),
         arr("temperature_2m_min"),
     );
+    // casy slnka su v miestnom case miesta (`timezone=auto`); posun voci UTC je v `utc_offset_seconds`
+    let offset = v
+        .get("utc_offset_seconds")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0);
+    let local = |x: &serde_json::Value| -> Option<i64> {
+        // Open-Meteo posiela casy bez sekund ("2026-11-28T07:20")
+        let t = x.as_str()?;
+        let full = if t.len() == 16 {
+            format!("{t}:00")
+        } else {
+            t.to_string()
+        };
+        Some(transom_usage::parse_iso_utc(&full)? - offset)
+    };
+    let sun: Vec<(i64, i64)> = arr("sunrise")
+        .iter()
+        .zip(arr("sunset").iter())
+        .filter_map(|(r, s)| Some((local(r)?, local(s)?)))
+        .collect();
+    let (dates, pmax) = (arr("time"), arr("precipitation_probability_max"));
     let days = codes
         .iter()
         .zip(maxs.iter())
         .zip(mins.iter())
-        .filter_map(|((c, a), b)| {
+        .enumerate()
+        .filter_map(|(i, ((c, a), b))| {
             Some(Day {
                 code: c.as_u64()? as u32,
                 max: a.as_f64()?,
                 min: b.as_f64()?,
+                date: dates.get(i).and_then(|x| x.as_str()).and_then(ymd_of),
+                precip: pmax
+                    .get(i)
+                    .and_then(|x| x.as_u64())
+                    .map(|p| p.min(100) as u32),
             })
         })
-        .take(3)
+        .take(DAYS)
+        .collect();
+    let h = v.get("hourly");
+    let harr = |k: &str| {
+        h.and_then(|h| h.get(k))
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (htime, htemp, hcode, hprec) = (
+        harr("time"),
+        harr("temperature_2m"),
+        harr("weather_code"),
+        harr("precipitation_probability"),
+    );
+    let hours = htime
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            let s = t.as_str()?;
+            Some(Hour {
+                date: ymd_of(s)?,
+                hour: s.get(11..13)?.parse().ok()?,
+                ts: local(t)?,
+                temp: htemp.get(i)?.as_f64()?,
+                code: hcode.get(i)?.as_u64()? as u32,
+                precip: hprec
+                    .get(i)
+                    .and_then(|x| x.as_u64())
+                    .map(|p| p.min(100) as u32),
+            })
+        })
         .collect();
     Some(Weather {
         place: place.to_string(),
         temp: cur.get("temperature_2m")?.as_f64()?,
         code: cur.get("weather_code")?.as_u64()? as u32,
         days,
+        hours,
+        sun,
     })
 }
 
 fn forecast(lat: f64, lon: f64, place: &str) -> Result<Weather, String> {
     let fc = transom_platform::http::get(
         &format!(
-            "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=3&timezone=auto"
+            "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max&forecast_days=5&timezone=auto"
         ),
         MAX_BYTES,
         15_000,
@@ -355,27 +463,55 @@ mod tests {
     }
 
     #[test]
+    fn clear_sky_shows_the_moon_between_sunset_and_sunrise() {
+        use transom_core::item::Glyph;
+        // casy v miestnom case miesta (UTC+1) - prepocet cez utc_offset_seconds
+        let fc = r#"{"utc_offset_seconds":3600,"current":{"temperature_2m":2.0,"weather_code":0},
+            "daily":{"weather_code":[0],"temperature_2m_max":[5.0],"temperature_2m_min":[-1.0],
+            "sunrise":["2026-11-28T07:20"],"sunset":["2026-11-28T16:05"]}}"#;
+        let w = parse_forecast(fc, "Bratislava").unwrap();
+        let at =
+            |hm: &str| transom_usage::parse_iso_utc(&format!("2026-11-28T{hm}:00")).unwrap() - 3600;
+        assert!(is_day(&w, at("12:00")));
+        assert!(!is_day(&w, at("20:00")), "vecer");
+        assert!(!is_day(&w, at("06:00")), "pred vychodom");
+        assert_eq!(glyph(0, 0, false), Glyph::WeatherNight);
+        assert_eq!(glyph(0, 0, true), Glyph::WeatherClear);
+        // dazd a oblaky v noci ostavaju (oblak, kvapky)
+        assert_eq!(glyph(3, 0, false), Glyph::Weather);
+        // bez casov slnka: den
+        let mut w2 = w.clone();
+        w2.sun.clear();
+        assert!(is_day(&w2, at("23:00")));
+    }
+
+    #[test]
     fn the_forecast_notch_paints_without_clipped_text() {
         let _g = crate::test_lang::guard();
         let w = Weather {
             place: "Bratislava".into(),
             temp: 12.4,
             code: 2,
+            hours: Vec::new(),
+            sun: Vec::new(),
             days: vec![
                 Day {
                     code: 2,
                     max: 14.0,
                     min: 6.0,
+                    ..Day::default()
                 },
                 Day {
                     code: 61,
                     max: 10.0,
                     min: 4.0,
+                    ..Day::default()
                 },
                 Day {
                     code: 0,
                     max: 16.0,
                     min: 7.0,
+                    ..Day::default()
                 },
             ],
         };

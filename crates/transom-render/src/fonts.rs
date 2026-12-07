@@ -112,8 +112,38 @@ pub fn face_for_text(
     face(family, font, size_lp, semibold)
 }
 
+/// Vlastne pismo textu ostrova (nazov rodiny); `None` = pismo rozhrania.
+static ISLAND_FONT: std::sync::RwLock<Option<&'static str>> = std::sync::RwLock::new(None);
+
+/// Nastavi pismo textu ostrova (prazdne = pismo rozhrania). Nazov sa ulozi natrvalo (meni sa zriedka, pri zmene v
+/// nastaveniach), preto moze byt `&'static`.
+pub fn set_island_font(name: &str) {
+    let name = name.trim();
+    let v: Option<&'static str> = if name.is_empty() || name.chars().count() > 64 {
+        None
+    } else {
+        Some(Box::leak(name.to_string().into_boxed_str()))
+    };
+    if let Ok(mut g) = ISLAND_FONT.write() {
+        if g.as_deref() != v {
+            *g = v;
+        }
+    }
+}
+
+fn island_font() -> Option<&'static str> {
+    ISLAND_FONT.read().ok().and_then(|g| *g)
+}
+
 /// Nazov pisma a vaha (GDI `lfWeight`) pre styl.
 pub fn face(family: Family, font: Font, size_lp: f32, semibold: bool) -> (&'static str, i32) {
+    let font = match font {
+        Font::Island => match island_font() {
+            Some(name) => return (name, if semibold { FW_SEMI } else { FW_REGULAR }),
+            None => Font::Ui,
+        },
+        f => f,
+    };
     match font {
         Font::Icons => (ICONS, FW_REGULAR),
         // klasicke Segoe UI s rovnako sirokymi cislicami; vaha 600 sa v nom kresli ako Bold (tak ako doteraz)
@@ -127,7 +157,7 @@ pub fn face(family: Family, font: Font, size_lp: f32, semibold: bool) -> (&'stat
                 (CLASSIC, FW_REGULAR)
             }
         }
-        Font::Ui => match family {
+        Font::Ui | Font::Island => match family {
             Family::Variable => {
                 let (reg, semi) = if size_lp < SMALL_BELOW_LP {
                     (VAR_SMALL, VAR_SMALL_SEMI)

@@ -209,9 +209,195 @@ pub fn get(url: &str, max_bytes: usize, timeout_ms: i32) -> Result<Vec<u8>, Stri
     }
 }
 
+/// Odpoved z [`request`].
+#[derive(Debug)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+    /// `Retry-After` v sekundach (pri 429), ak ho server poslal.
+    pub retry_after: Option<u64>,
+}
+
+/// Hlavicka bez znakov konca riadku (inak by sa dala podstrcit dalsia hlavicka).
+fn header_ok(name: &str, value: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !value.chars().any(|c| c.is_control())
+}
+
+/// Poziadavka HTTPS s metodou (`GET`, `POST`, `PUT`, `DELETE`), hlavickami a telom - pre API s prihlasenim.
+///
+/// Na rozdiel od [`get`] **nikdy nesleduje presmerovania** (hlavicka `Authorization` nesmie odist na inu adresu) a vrati
+/// kazdy stav (aj 204, 401, 429) s telom najviac `max_bytes`. Len TLS 1.2+, systemove proxy, celkovy cas ako pri
+/// [`get`]. Adresa, hlavicky ani telo sa nikde nezapisuju.
+pub fn request(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    max_bytes: usize,
+    timeout_ms: i32,
+) -> Result<Response, String> {
+    if !matches!(method, "GET" | "POST" | "PUT" | "DELETE") {
+        return Err("nepodporovana metoda".into());
+    }
+    if !headers.iter().all(|(n, v)| header_ok(n, v)) {
+        return Err("zla hlavicka".into());
+    }
+    let url = normalize_url(url).ok_or("adresa nie je https")?;
+    let (host, port, path) = split_url(&url).ok_or("zla adresa")?;
+    let deadline = std::time::Instant::now() + total_deadline(timeout_ms);
+    let head: String = headers
+        .iter()
+        .map(|(n, v)| format!("{n}: {v}\r\n"))
+        .collect();
+    let head_w: Vec<u16> = head.encode_utf16().collect();
+    let body = body.unwrap_or(&[]);
+    let body_len = u32::try_from(body.len()).map_err(|_| "telo je prilis velke")?;
+    // SAFETY: postupnost WinHTTP ako v `get`; hlavicky a telo ziju pocas odoslania, buffer citania ma zadanu velkost.
+    unsafe {
+        let session = H(WinHttpOpen(
+            &HSTRING::from("transom"),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        ));
+        if session.0.is_null() {
+            return Err("WinHttpOpen".into());
+        }
+        let _ = WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+        if !set_u32(
+            session.0,
+            WINHTTP_OPTION_SECURE_PROTOCOLS,
+            WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
+        ) {
+            let _ = set_u32(
+                session.0,
+                WINHTTP_OPTION_SECURE_PROTOCOLS,
+                WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
+            );
+        }
+        // ziadne presmerovania: odpoved 3xx sa vrati volajucemu
+        if !set_u32(
+            session.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+        ) {
+            return Err("presmerovania sa nedali vypnut".into());
+        }
+        let conn = H(WinHttpConnect(session.0, &HSTRING::from(host), port, 0));
+        if conn.0.is_null() {
+            return Err("spojenie".into());
+        }
+        let req = H(WinHttpOpenRequest(
+            conn.0,
+            &HSTRING::from(method),
+            &HSTRING::from(path.as_str()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        ));
+        if req.0.is_null() {
+            return Err("poziadavka".into());
+        }
+        let _ = set_u32(
+            req.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+        );
+        WinHttpSendRequest(
+            req.0,
+            (!head_w.is_empty()).then_some(head_w.as_slice()),
+            (!body.is_empty()).then_some(body.as_ptr().cast()),
+            body_len,
+            body_len,
+            0,
+        )
+        .map_err(|e| format!("odoslanie: {}", e.code().0))?;
+        WinHttpReceiveResponse(req.0, std::ptr::null_mut())
+            .map_err(|e| format!("odpoved: {}", e.code().0))?;
+        let mut status = 0u32;
+        let mut len = 4u32;
+        let _ = WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut u32 as *mut _),
+            &mut len,
+            std::ptr::null_mut(),
+        );
+        let mut retry = 0u32;
+        let mut rlen = 4u32;
+        let retry_after = WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut retry as *mut u32 as *mut _),
+            &mut rlen,
+            std::ptr::null_mut(),
+        )
+        .ok()
+        .map(|_| u64::from(retry));
+        let mut out: Vec<u8> = Vec::new();
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            if std::time::Instant::now() > deadline {
+                return Err("odpoved trva prilis dlho".into());
+            }
+            let mut n = 0u32;
+            WinHttpReadData(req.0, buf.as_mut_ptr() as _, buf.len() as u32, &mut n)
+                .map_err(|e| format!("citanie: {}", e.code().0))?;
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..(n as usize).min(buf.len())]);
+            if out.len() > max_bytes {
+                return Err("odpoved je prilis velka".into());
+            }
+        }
+        Ok(Response {
+            status: u16::try_from(status).unwrap_or(0),
+            body: out,
+            retry_after,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_refuse_header_injection_odd_methods_and_plain_http() {
+        assert!(header_ok("Authorization", "Bearer abc.DEF-123"));
+        assert!(header_ok(
+            "Content-Type",
+            "application/x-www-form-urlencoded"
+        ));
+        assert!(!header_ok(
+            "Authorization",
+            "Bearer x
+X-Evil: 1"
+        ));
+        assert!(!header_ok("X Bad", "v"));
+        assert!(!header_ok("", "v"));
+        assert!(request("PATCH", "https://example.com/", &[], None, 10, 1000).is_err());
+        assert!(request("GET", "http://example.com/", &[], None, 10, 1000).is_err());
+        assert!(request(
+            "GET",
+            "https://example.com/",
+            &[(
+                "A", "b
+c"
+            )],
+            None,
+            10,
+            1000
+        )
+        .is_err());
+    }
 
     #[test]
     fn only_https_and_webcal_addresses_are_accepted_and_the_secret_part_is_never_shown() {

@@ -16,6 +16,7 @@ transom-render = { path = "../transom-render" }
 transom-sound = { path = "../transom-sound" }
 transom-usage = { path = "../transom-usage" }
 transom-tools = { path = "../transom-tools" }
+transom-spotify = { path = "../transom-spotify" }
 windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",

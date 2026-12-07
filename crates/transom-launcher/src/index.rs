@@ -5,7 +5,7 @@
 //! sa vynechavaju.
 use crate::engine::Cancel;
 use crate::rank::{fold, score, tokens};
-use crate::sources::{is_excluded, Source};
+use crate::sources::{is_excluded, probe, Probe, Source};
 use crate::{Item, Kind, Target};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,7 +154,8 @@ impl Snapshot {
             }
             let e = &self.entries[i];
             let path = self.path(e);
-            if is_excluded(&path, excluded) {
+            // medzi obnovami indexu zmazane / presunute polozky sa neukazu (otvorit by sa nedali)
+            if is_excluded(&path, excluded) || probe(&path) == Probe::Missing {
                 continue;
             }
             let name = Self::str_of(&self.names, e.name).to_string();
@@ -456,6 +457,9 @@ mod tests {
         // vynechany priecinok sa nevrati
         let ex = vec![d.join("Projekty").to_string_lossy().to_string()];
         assert!(s.search("ziadost", 10, &ex, &c).is_empty());
+        // subor zmazany po zostaveni indexu sa uz neukaze
+        std::fs::remove_file(d.join("faktura-2026.pdf")).unwrap();
+        assert!(s.search("faktura", 10, &[], &c).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -36,6 +36,31 @@ pub struct Controls {
     pub next: bool,
     pub prev: bool,
     pub seek: bool,
+    /// Prehravac dovoli prepnut nahodne poradie / opakovanie.
+    pub shuffle: bool,
+    pub repeat: bool,
+}
+
+/// Opakovanie (`MediaPlaybackAutoRepeatMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Repeat {
+    #[default]
+    Off,
+    /// Jedna skladba dookola.
+    Track,
+    /// Cely zoznam.
+    List,
+}
+
+impl Repeat {
+    /// Dalsi stav po kliknuti: vypnute -> zoznam -> skladba -> vypnute (ako v prehravacoch).
+    pub fn next(self) -> Repeat {
+        match self {
+            Repeat::Off => Repeat::List,
+            Repeat::List => Repeat::Track,
+            Repeat::Track => Repeat::Off,
+        }
+    }
 }
 
 /// Surova casova os (jednotky 100 ns ako `TimeSpan`/`DateTime` vo WinRT). `last_updated` je UTC FILETIME (0 = neznamy).
@@ -109,6 +134,9 @@ pub struct SessionInfo {
     pub state: PlayState,
     pub controls: Controls,
     pub timeline: Timeline,
+    /// Nahodne poradie zapnute (len ked to prehravac hlasi).
+    pub shuffle: bool,
+    pub repeat: Repeat,
     /// Poradove cislo posledneho prechodu do `Playing` (vyssie = neskor); 0 = este nehrala.
     pub play_seq: u64,
     /// Identita dekodovaneho obalu (hash obsahu) patriaceho **aktualnej** skladbe; `None` = zastupny symbol.

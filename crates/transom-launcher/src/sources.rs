@@ -112,6 +112,54 @@ pub fn is_excluded(path: &str, excluded: &[String]) -> bool {
     })
 }
 
+/// Co je na ceste z indexu (zistene bez otvorenia suboru: subory len v cloude - OneDrive, iCloud - sa nestahuju).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// Neexistuje (zastarany zaznam indexu, napr. presunuty alebo zmazany priecinok): vysledok sa neukaze, otvorit by sa nedal.
+    Missing,
+    Dir,
+    /// Subor - aj ked sa stav zistit neda (pristup zamietnuty, jednotka nepripravena): radsej ukazat nez skryt.
+    File,
+}
+
+#[cfg(windows)]
+pub fn probe(path: &str) -> Probe {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileAttributesW(name: *const u16) -> u32;
+    }
+    const INVALID: u32 = u32::MAX;
+    const DIRECTORY: u32 = 0x10;
+    if path.is_empty() || path.contains('\0') {
+        return Probe::Missing;
+    }
+    let w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: retazec ukonceny nulou zije pocas volania; funkcia subor neotvara.
+    let a = unsafe { GetFileAttributesW(w.as_ptr()) };
+    if a == INVALID {
+        // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND = naozaj nie je; ostatne chyby nic nedokazuju
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(2 | 3) => Probe::Missing,
+            _ => Probe::File,
+        };
+    }
+    if a & DIRECTORY != 0 {
+        Probe::Dir
+    } else {
+        Probe::File
+    }
+}
+
+#[cfg(not(windows))]
+pub fn probe(path: &str) -> Probe {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => Probe::Dir,
+        Ok(_) => Probe::File,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Probe::Missing,
+        Err(_) => Probe::File,
+    }
+}
+
 fn item_for(path: &str, is_dir: bool) -> Item {
     let name = path.rsplit('\\').next().unwrap_or(path);
     let parent = path.rsplit_once('\\').map_or("", |(a, _)| a);
@@ -139,12 +187,14 @@ impl Source for FilesSource {
         match self.index.query(q, self.limit, cancel) {
             Ok(paths) => {
                 self.state.store(0, Relaxed);
+                // index Windows Search drzi aj zaznamy uz neexistujucich suborov (napr. stary priecinok synchronizacie):
+                // tie sa vynechaju, inak by sa ukazali ako druhy rovnaky vysledok, ktory sa neda otvorit
                 paths
                     .into_iter()
                     .filter(|p| !is_excluded(p, &self.excluded))
-                    .map(|p| {
-                        let dir = std::fs::metadata(&p).map(|m| m.is_dir()).unwrap_or(false);
-                        item_for(&p, dir)
+                    .filter_map(|p| match probe(&p) {
+                        Probe::Missing => None,
+                        found => Some(item_for(&p, found == Probe::Dir)),
                     })
                     .collect()
             }

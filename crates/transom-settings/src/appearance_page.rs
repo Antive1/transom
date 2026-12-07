@@ -712,6 +712,28 @@ impl Ui {
                 self.button(p, r, &t(keys[k]), Hit::GlassOpacity(*v), active);
             }
             end = y + px(26) + px(design::CONTROL_H_LP);
+            // prechod: smerom dole priehladnejsie
+            let y = end + px(12);
+            p.draw_text(
+                &t("app.glass_fade"),
+                Rect::new(row.x, y, row.w, px(22)),
+                &Ty::Body.style(th.foreground, HAlign::Left),
+            );
+            let steps = transom_config::GLASS_FADE_STEPS;
+            let n = steps.len() as i32;
+            let bw = (row.w - (n - 1) * gap) / n;
+            let keys = ["app.glass_fade_0", "app.glass_fade_1", "app.glass_fade_2"];
+            for (k, v) in steps.iter().enumerate() {
+                let r = Rect::new(
+                    row.x + k as i32 * (bw + gap),
+                    y + px(26),
+                    bw,
+                    px(design::CONTROL_H_LP),
+                );
+                let active = a.glass_fade == *v;
+                self.button(p, r, &t(keys[k]), Hit::GlassFade(*v), active);
+            }
+            end = y + px(26) + px(design::CONTROL_H_LP);
         }
         let c3 = lay.cards[2];
         self.cards.push(Rect::new(
@@ -733,7 +755,8 @@ impl Ui {
 
     /// Pole farby stratilo fokus: vrati, ci sa ma hodnota ulozit (pisalo sa do nej a nebolo to zrusene Esc).
     pub(crate) fn edit_blur(&mut self, i: usize) -> bool {
-        i < 4 && self.edit_session.take().is_some_and(EditSession::blur)
+        // text ostrova: ulozi sa vzdy (ulozenie bez zmeny nic nemeni)
+        i == 6 || i < 4 && self.edit_session.take().is_some_and(EditSession::blur)
     }
 
     /// Esc v poli farby: obnovi hodnotu spred editacie (aj texty vsetkych poli) a nic neulozi. Vrati, ci sa nieco obnovilo.
@@ -771,12 +794,21 @@ impl Ui {
                 set_edit_text(self.edits[i], tx);
             }
         }
+        if Some(6) != except && self.edits[6] != 0 {
+            set_edit_text(self.edits[6], &self.cfg.notch.island_label);
+        }
         self.syncing = false;
     }
 
     /// Zmena textu v poli `i`: platna hodnota sa prejavi v nahlade a ulozi, neplatna oznaci pole.
     pub(crate) fn on_edit_change(&mut self, i: usize) {
         if self.syncing || self.edits[i] == 0 {
+            return;
+        }
+        if i == 6 {
+            // text ostrova: ulozi sa pri strate fokusu / Enter
+            self.cfg.notch.island_label =
+                transom_config::normalize_island_label(&get_edit_text(self.edits[6]));
             return;
         }
         if i == 5 {

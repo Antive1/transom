@@ -8,7 +8,9 @@
 //! - Okno sa identifikuje podla **minut** (300 = 5 h, 10 080 = 7 dni), nie podla textu. 30-dnove okno nie je tyzdenne.
 //! - Cerstvost ma tri stavy ([`Freshness`]); po case resetu okna (`now >= resets_at`) stara hodnota uz nepopisuje
 //!   aktualne okno - nekresli sa ako aktualna vypln, nepredpoklada sa 0 % ani to, ze reset **uspesne prebehol**:
-//!   zobrazi sa "cas resetu uplynul, caka sa na aktualizovane udaje", kym nepride cerstvy zaznam.
+//!   zobrazi sa "cas resetu uplynul, caka sa na aktualizovane udaje", kym nepride cerstvy zaznam. Ked zdroj cas resetu
+//!   nehlasi, okno sa za uplynule povazuje az po **celej svojej dlzke** od zaznamu (dokazatelne: okno, v ktorom zaznam
+//!   vznikol, sa uz skoncilo) - nie je to odhad casu resetu.
 //! - Odpocet do resetu ([`reset_state`]) vznika **len** z `resets_at` zdroja a aktualneho casu. Dlzka ani nazov okna sa
 //!   do neho nikdy nepouzivaju (ani ako "rozumnost" hodnoty): ak zdroj cas resetu nehlasi, je "nedostupny".
 use crate::{PlanSnapshot, Provider, SnapshotSource};
@@ -34,6 +36,20 @@ pub fn freshness(recorded_at: i64, resets_at: Option<i64>, now: i64, max_age_s: 
     } else {
         Freshness::Current
     }
+}
+
+/// [`freshness`] okna dlzky `minutes`: bez casu resetu je okno uplynute najneskor po svojej dlzke od zaznamu.
+pub fn window_freshness(
+    recorded_at: i64,
+    resets_at: Option<i64>,
+    minutes: u32,
+    now: i64,
+    max_age_s: i64,
+) -> Freshness {
+    if resets_at.is_none() && minutes > 0 && now - recorded_at >= i64::from(minutes) * 60 {
+        return Freshness::Expired;
+    }
+    freshness(recorded_at, resets_at, now, max_age_s)
 }
 
 /// Stav odpoctu do resetu jedneho okna. Vznika len z `resets_at` a `now` (pozri hlavicku modulu).
@@ -170,7 +186,7 @@ pub fn reading(
             used: clamp_pct(w.used_percent),
             recorded_at: p.recorded_at,
             resets_at: w.resets_at,
-            freshness: freshness(p.recorded_at, w.resets_at, now, max_age_s),
+            freshness: window_freshness(p.recorded_at, w.resets_at, minutes, now, max_age_s),
             plan: p.plan.clone(),
             source: p.source,
         })
@@ -705,6 +721,33 @@ mod tests {
     fn parse_now() -> i64 {
         // zaznam Codexu ma cas z textovej znacky "2026-11-20T10:00:00Z"
         crate::parse_iso_utc("2026-11-20T10:00:00.000Z").unwrap() + 120
+    }
+
+    #[test]
+    fn a_window_without_reset_time_expires_after_its_full_length() {
+        let at = 1_000_000;
+        assert_eq!(
+            window_freshness(at, None, 300, at + 600, 900),
+            Freshness::Current
+        );
+        assert_eq!(
+            window_freshness(at, None, 300, at + 4 * 3600, 900),
+            Freshness::LastRecorded
+        );
+        assert_eq!(
+            window_freshness(at, None, 300, at + 5 * 3600, 900),
+            Freshness::Expired
+        );
+        // tyzden po 5 h stale plati (len zastarany)
+        assert_eq!(
+            window_freshness(at, None, 10_080, at + 5 * 3600, 900),
+            Freshness::LastRecorded
+        );
+        // s casom resetu rozhoduje len cas resetu
+        assert_eq!(
+            window_freshness(at, Some(at + 9 * 3600), 300, at + 6 * 3600, 900),
+            Freshness::LastRecorded
+        );
     }
 
     #[test]

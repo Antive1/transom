@@ -1,7 +1,7 @@
 //! Radenie vysledkov: cista funkcia bez I/O. Skladanie skore: presna zhoda > predpona nazvu > predpona slova > podretazec >
 //! postupnost znakov (fuzzy) > zhoda v podrobnosti. Vsetky tokeny dotazu musia sediet (AND). Diakritika sa pri porovnani
 //! zahodi (`c` == `č`), takze "ziadost" najde "Žiadosť".
-use crate::{Item, Kind};
+use crate::{Item, Kind, Target};
 
 /// Znak bez diakritiky a malymi pismenami (iba bezne latinske znaky; ostatne sa len zmensia).
 pub fn fold(c: char) -> char {
@@ -122,8 +122,30 @@ pub struct Hit {
     pub score: i32,
 }
 
+/// Odkaz z ponuky Start (`...\Start Menu\Programs\...\Meno.lnk`), ktory je v zozname aplikacii pod tym istym nazvom: ta ista
+/// aplikacia druhy raz (index suborov ho najde ako subor).
+fn start_menu_twin(it: &Item, apps: &[String]) -> bool {
+    let Target::Path(p) = &it.target else {
+        return false;
+    };
+    if it.kind != Kind::File {
+        return false;
+    }
+    let lower = p.to_lowercase();
+    if !lower.contains("\\start menu\\programs\\") || !lower.ends_with(".lnk") {
+        return false;
+    }
+    let stem = it
+        .title
+        .get(..it.title.len().saturating_sub(4))
+        .unwrap_or("");
+    let stem = norm(stem);
+    apps.contains(&stem)
+}
+
 /// Vyberie najlepsich `max` vysledkov: zhody podla skore (zostupne, pri rovnosti kratsi nazov a potom abecedne), duplicity
-/// (rovnaky druh a cil) sa zlucia. `recents` su nazvy nedavnych volieb (iba ak ich pouzivatel zapol): dostanu bonus.
+/// (rovnaky cil, aj z dvoch zdrojov; odkaz z ponuky Start k aplikacii zo zoznamu) sa zlucia. `recents` su nazvy nedavnych
+/// volieb (iba ak ich pouzivatel zapol): dostanu bonus.
 pub fn rank(query: &str, items: &[Item], max: usize, recents: &[String]) -> Vec<Hit> {
     let mut hits: Vec<Hit> = items
         .iter()
@@ -149,15 +171,31 @@ pub fn rank(query: &str, items: &[Item], max: usize, recents: &[String]) -> Vec<
             .then_with(|| norm(&a.item.title).cmp(&norm(&b.item.title)))
             .then_with(|| a.item.detail.cmp(&b.item.detail))
     });
-    let mut seen: Vec<(Kind, String)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    // nazvy aplikacii (normalizovane) az ked treba
+    let mut apps: Option<Vec<String>> = None;
     let mut out = Vec::new();
     for h in hits {
         if out.len() >= max {
             break;
         }
-        let key = (h.item.kind, h.item.target.key());
+        // ta ista cesta z dvoch zdrojov (vlastny index a Windows Search) = jeden vysledok, aj keby ju jeden videl ako subor
+        // a druhy ako priecinok
+        let key = h.item.target.key();
         if seen.contains(&key) {
             continue;
+        }
+        if h.item.kind == Kind::File && h.item.title.to_lowercase().ends_with(".lnk") {
+            let apps = apps.get_or_insert_with(|| {
+                items
+                    .iter()
+                    .filter(|i| i.kind == Kind::App)
+                    .map(|i| norm(&i.title))
+                    .collect()
+            });
+            if start_menu_twin(&h.item, apps) {
+                continue;
+            }
         }
         seen.push(key);
         out.push(h);

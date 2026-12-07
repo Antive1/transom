@@ -376,6 +376,13 @@ fn de_opacity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
 /// Predvolena a dovolene nepriehladnosti skla panelov (%).
 pub const GLASS_OPACITY_DEFAULT: u32 = 88;
 pub const GLASS_OPACITY_STEPS: [u32; 4] = [55, 72, 88, 98];
+/// Prechod skla panelov: o kolko % je sklo pri spodku panela priehladnejsie nez hore (0 = rovnomerne).
+pub const GLASS_FADE_DEFAULT: u32 = 25;
+pub const GLASS_FADE_STEPS: [u32; 3] = [0, 25, 45];
+
+fn de_glass_fade<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(lenient_number(d, GLASS_FADE_DEFAULT)?.min(60))
+}
 
 fn de_glass_opacity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     Ok(lenient_number(d, GLASS_OPACITY_DEFAULT)?.clamp(40, 100))
@@ -1110,6 +1117,9 @@ pub struct Appearance {
     /// Nepriehladnost skla panelov v percentach (cim menej, tym viac vidno pod panel); predvolene 88.
     #[serde(deserialize_with = "de_glass_opacity")]
     pub glass_opacity: u32,
+    /// Prechod skla panelov: smerom dole priehladnejsie o toto % (0 = rovnomerne); predvolene 25.
+    #[serde(deserialize_with = "de_glass_fade")]
+    pub glass_fade: u32,
     /// Farba textu a ikon lisaty: `auto` (podla temy; pri vlastnom aspon z polovice nepriehladnom pozadi sa prepne na
     /// citatelnejsiu), `light`, `dark` alebo `custom` (`text_color`). Neznama hodnota = `auto`.
     #[serde(deserialize_with = "de_text_mode")]
@@ -1377,9 +1387,50 @@ impl<'de> Deserialize<'de> for PrivacyCfg {
 }
 
 /// Vybezok (notch) pod listou: co sa v nom smie ukazat. Kazde spravanie je samostatna volba.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Predvoleny text ostrova.
+pub const ISLAND_LABEL_DEFAULT: &str = "transom";
+/// Najdlhsi text ostrova (znaky).
+pub const ISLAND_LABEL_MAX: usize = 24;
+
+/// Text ostrova: bez riadiacich znakov, orezany na [`ISLAND_LABEL_MAX`] znakov.
+pub fn normalize_island_label(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(ISLAND_LABEL_MAX)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn de_island_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => normalize_island_label(&s),
+        _ => ISLAND_LABEL_DEFAULT.into(),
+    })
+}
+
+fn de_island_mark<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) if matches!(s.as_str(), "logo" | "none" | "image") => s,
+        _ => "logo".into(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotchCfg {
+    /// Znacka na kapsule ostrova: `logo` (transom), `none` (len text) alebo `image` (vlastny obrazok `island_image`).
+    #[serde(deserialize_with = "de_island_mark")]
+    pub island_mark: String,
+    /// Text na kapsule ostrova (predvolene "transom"; prazdny = bez textu); najviac 24 znakov, bez riadiacich znakov.
+    #[serde(deserialize_with = "de_island_label")]
+    pub island_label: String,
+    /// Pismo textu ostrova (nazov rodiny z Windows); prazdne = pismo rozhrania.
+    #[serde(deserialize_with = "de_string")]
+    pub island_font: String,
+    /// Cesta k vlastnemu malemu obrazku ostrova (PNG, JPG, ICO...).
+    #[serde(deserialize_with = "de_string")]
+    pub island_image: String,
     /// Odlozene subory po prejdeni mysou nad vycnelkom v strede listy.
     #[serde(deserialize_with = "de_true")]
     pub stash: bool,
@@ -1415,6 +1466,10 @@ pub struct NotchCfg {
 impl Default for NotchCfg {
     fn default() -> Self {
         NotchCfg {
+            island_mark: "logo".into(),
+            island_label: ISLAND_LABEL_DEFAULT.into(),
+            island_font: String::new(),
+            island_image: String::new(),
             stash: true,
             media: true,
             timer: true,
@@ -1510,6 +1565,7 @@ impl Default for Appearance {
             glass_panels: true,
             glass_bar: false,
             glass_opacity: GLASS_OPACITY_DEFAULT,
+            glass_fade: GLASS_FADE_DEFAULT,
             text_mode: "auto".into(),
             text_color: String::new(),
         }
@@ -1633,6 +1689,9 @@ pub struct Usage {
     pub codex_local: bool,
     /// Lokalne relacie Grok CLI (`~/.grok/sessions`, nezdokumentovany format).
     pub grok_local: bool,
+    /// Limity planu, ktore si uklada desktopova aplikacia Claude (`plan-usage-history.json`, nezdokumentovany format).
+    /// V starsom subore bez tohto kluca sa prevezme z `claude_statusline` (rovnaky druh udajov: limity planu Claude).
+    pub claude_desktop: bool,
     /// Automaticka obnova v minutach; 0 = len na poziadanie, inak najmenej [`MIN_REFRESH_MINUTES`]
     /// (pozri [`Usage::refresh_interval_minutes`]).
     #[serde(deserialize_with = "de_refresh")]
@@ -1776,6 +1835,7 @@ impl Default for Usage {
             claude_statusline: false,
             codex_local: false,
             grok_local: false,
+            claude_desktop: false,
             refresh_minutes: MIN_REFRESH_MINUTES,
             bar_provider: "auto".into(),
             ring_mode: "used".into(),
@@ -1787,7 +1847,11 @@ impl Default for Usage {
 
 impl Usage {
     pub fn any_enabled(&self) -> bool {
-        self.claude_local || self.claude_statusline || self.codex_local || self.grok_local
+        self.claude_local
+            || self.claude_statusline
+            || self.codex_local
+            || self.grok_local
+            || self.claude_desktop
     }
 
     /// Skutocny automaticky interval: `None` = len na poziadanie, inak `MIN_REFRESH_MINUTES..=MAX_REFRESH_MINUTES`
@@ -2257,6 +2321,10 @@ pub fn parse(text: &str) -> Loaded {
         note = Some(format!(
             "konfiguracia migrovana z verzie {version} na {CURRENT_VERSION}"
         ));
+    }
+    // novy zdroj limitov Claude (aplikacia Claude): kto uz limity planu cital cez statusline, ma ho zapnuty aj tu
+    if value.pointer("/usage/claude_desktop").is_none() {
+        cfg.usage.claude_desktop = cfg.usage.claude_statusline;
     }
     cfg.layout.normalize();
     cfg.enforce_center();
@@ -3625,6 +3693,28 @@ mod tests {
         c.usage.dates = d.clone();
         let text = serde_json::to_string(&c).unwrap();
         assert_eq!(parse(&text).config.usage.dates, c.usage.dates);
+    }
+
+    #[test]
+    fn claude_app_limits_follow_the_statusline_choice_only_when_the_key_is_missing() {
+        let on = parse(r#"{"version": 7, "usage": {"claude_statusline": true}}"#);
+        assert!(on.config.usage.claude_desktop);
+        let off = parse(r#"{"version": 7, "usage": {"claude_local": true}}"#);
+        assert!(!off.config.usage.claude_desktop);
+        // vyslovna volba sa nemeni
+        let kept = parse(
+            r#"{"version": 7, "usage": {"claude_statusline": true, "claude_desktop": false}}"#,
+        );
+        assert!(!kept.config.usage.claude_desktop);
+        assert!(
+            !parse("{}").config.usage.claude_desktop,
+            "predvolene vypnute"
+        );
+        let u = Usage {
+            claude_desktop: true,
+            ..Usage::default()
+        };
+        assert!(u.any_enabled());
     }
 
     #[test]

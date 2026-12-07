@@ -298,6 +298,8 @@ pub fn clip_ids_with_links(
 pub struct SysView {
     pub text: String,
     pub name: String,
+    /// Hodnoty na liste: ikona (procesor, pamat, grafika, siet) a text vedla nej.
+    pub parts: Vec<(transom_core::item::Glyph, String)>,
 }
 
 /// Cislo zarovnane na `w` znakov cislicovou medzerou (rovnaka sirka ako cislica).
@@ -328,31 +330,37 @@ pub fn rate(bps: u64) -> String {
 }
 
 pub fn sys_view(s: &transom_platform::sysmon::Sample, c: &transom_config::SysMonCfg) -> SysView {
+    use transom_core::item::Glyph;
     let mut parts: Vec<String> = Vec::new();
+    let mut icons: Vec<(Glyph, String)> = Vec::new();
     let mut names: Vec<String> = Vec::new();
-    let mut pct = |on: bool, label: &str, v: Option<u32>, key: &str| {
+    let mut pct = |on: bool, label: &str, glyph: Glyph, v: Option<u32>, key: &str| {
         if !on {
             return;
         }
-        match v {
+        let value = match v {
             Some(v) => {
-                parts.push(format!("{label} {} %", pad(v, 3)));
                 names.push(tf(key, &[&v.to_string()]));
+                format!("{} %", pad(v, 3))
             }
-            None => parts.push(format!("{label} \u{2007}\u{2007}– %")),
-        }
+            None => "\u{2007}\u{2007}– %".to_string(),
+        };
+        parts.push(format!("{label} {value}"));
+        icons.push((glyph, value));
     };
-    pct(c.cpu, "CPU", s.cpu, "sys.cpu");
-    pct(c.ram, "RAM", s.ram, "sys.ram");
-    pct(c.gpu, "GPU", s.gpu, "sys.gpu");
+    pct(c.cpu, "CPU", Glyph::Cpu, s.cpu, "sys.cpu");
+    pct(c.ram, "RAM", Glyph::Ram, s.ram, "sys.ram");
+    pct(c.gpu, "GPU", Glyph::Gpu, s.gpu, "sys.gpu");
     if c.net {
-        match (s.down, s.up) {
+        let value = match (s.down, s.up) {
             (Some(d), Some(u)) => {
-                parts.push(format!("↓{} ↑{}", rate(d), rate(u)));
                 names.push(tf("sys.net", &[&rate(d), &rate(u)]));
+                format!("↓{} ↑{}", rate(d), rate(u))
             }
-            _ => parts.push("↓– ↑–".into()),
-        }
+            _ => "↓– ↑–".to_string(),
+        };
+        parts.push(value.clone());
+        icons.push((Glyph::Network, value));
     }
     let mut name = names.join(", ");
     if name.is_empty() {
@@ -361,6 +369,7 @@ pub fn sys_view(s: &transom_platform::sysmon::Sample, c: &transom_config::SysMon
     SysView {
         text: parts.join("  "),
         name: tf("sys.name", &[&name]),
+        parts: icons,
     }
 }
 

@@ -76,7 +76,7 @@ impl App {
     /// Zapne / vypne sledovanie podla nastavenia (pri starte a po zmene konfiguracie).
     pub(crate) fn sync_island_watches(&mut self) {
         let Some(n) = notifier() else { return };
-        let cfg = self.config.notch;
+        let cfg = self.config.notch.clone();
         // snimky obrazovky: priecinok Windows (moze byt presmerovany)
         let dir = cfg
             .screenshot
@@ -426,9 +426,29 @@ impl App {
         let (m, l) = self.island.ai?;
         let now_s = crate::ai::now_unix();
         // okno, ktoreho reset uz prebehol, nema platnu hodnotu (nova relacia este nehlasila novu)
-        let live =
-            |v: Option<f64>, reset: Option<i64>| v.filter(|_| reset.is_none_or(|r| r > now_s));
-        let (ts, r5, r7) = (l.ts, live(l.five, l.five_reset), live(l.week, l.week_reset));
+        let live = |v: Option<f64>, reset: Option<i64>| {
+            v.filter(|_| reset.is_none_or(|r| r > now_s))
+                .map(|u| (u, l.ts))
+        };
+        let (mut r5, mut r7) = (live(l.five, l.five_reset), live(l.week, l.week_reset));
+        // novsi zaznam zo zberu (napr. z aplikacie Claude, ked sa pracuje v nej a statusline mlci): ta ista hodnota ako
+        // v paneli a kruhu; uplynute okno nema platnu hodnotu
+        if let Some(d) = self.ai.data.as_ref() {
+            let newer = |minutes: u32, cur: Option<(f64, i64)>| match transom_usage::limits::reading(
+                &d.plans,
+                transom_usage::Provider::ClaudeCode,
+                minutes,
+                now_s,
+                crate::ai::LIMIT_FRESH_S,
+            ) {
+                Some(r) if r.recorded_at > l.ts => (r.freshness
+                    != transom_usage::limits::Freshness::Expired)
+                    .then_some((f64::from(r.used()), r.recorded_at)),
+                _ => cur,
+            };
+            r5 = newer(300, r5);
+            r7 = newer(10_080, r7);
+        }
         // s hookmi presne (ako klavesnica Codex): zadanie a nastroje = premysla, povolenie / otazka = caka na teba,
         // koniec ulohy = neprecitane (az do dalsieho zadania), chyba API = chyba; inak podla statusline (cerstvy =
         // premysla, potom necinny)
@@ -462,7 +482,7 @@ impl App {
             None => m,
         };
         let mode = transom_usage::limits::RingMode::parse(&self.config.usage.ring_mode);
-        let shown = |used: f64| {
+        let shown = |(used, ts): (f64, i64)| {
             let used = used.round().clamp(0.0, 100.0) as u8;
             let v = match mode {
                 transom_usage::limits::RingMode::Used => used,
@@ -480,7 +500,8 @@ impl App {
             s
         };
         // tyzdenny limit pri hranici ma prednost (zostava malo), inak 5 h
-        let week_low = r7.is_some_and(|w| 100.0 - w <= crate::ai_cards::LOW_REMAINING_PCT as f64);
+        let week_low =
+            r7.is_some_and(|(w, _)| 100.0 - w <= crate::ai_cards::LOW_REMAINING_PCT as f64);
         Some((
             m,
             match (week_low, r7, r5) {
@@ -496,7 +517,7 @@ impl App {
                     state,
                     window: crate::ai::window_short(300),
                     value: Some(shown(f)),
-                    alert: 100.0 - f <= crate::ai_cards::LOW_REMAINING_PCT as f64,
+                    alert: 100.0 - f.0 <= crate::ai_cards::LOW_REMAINING_PCT as f64,
                 },
                 _ => AiLive {
                     name: "Claude".into(),
@@ -512,7 +533,7 @@ impl App {
     /// Vyber obsahu ostrova (vola sa po kazdej udalosti; lista sa prekresli len pri zmene).
     pub(crate) fn island_sync(&mut self) {
         let now = Instant::now();
-        let cfg = self.config.notch;
+        let cfg = self.config.notch.clone();
         let session = self.chosen_session().cloned();
         if let Some(s) = &session {
             self.island
@@ -904,10 +925,12 @@ impl App {
             ),
             Some(Compact::Music(m)) => {
                 let levels = if self.island.spectrum.is_some() {
-                    self.island.eq.map(|v| v.round().clamp(0.0, 255.0) as u8)
+                    // basy do stredu, vyssie pasma k okrajom: ekvalizer rastie zo stredu ako jedna symetricka vlna
+                    let e = self.island.eq.map(|v| v.round().clamp(0.0, 255.0) as u8);
+                    [e[3], e[1], e[0], e[2], e[4]]
                 } else {
                     // bez pohybu (obmedzene animacie, OLED): pokojne stlpce
-                    [90, 140, 110, 70, 50]
+                    [70, 110, 150, 110, 70]
                 };
                 (
                     Seg::Art(self.art.clone()),
@@ -920,10 +943,15 @@ impl App {
                 )
             }
         };
+        let look = &self.config.notch;
         Part::Island {
             left,
-            mark: Mark::Transom,
-            label: "transom".into(),
+            mark: match look.island_mark.as_str() {
+                "none" => Mark::None,
+                "image" => Mark::Image,
+                _ => Mark::Transom,
+            },
+            label: look.island_label.clone(),
             badge: String::new(),
             right,
             name,
@@ -1035,6 +1063,7 @@ impl App {
             .and_then(|(m, x)| transom_platform::appbar::bar_screen_x(m, *x));
         self.island_menu_data();
         self.media_notch.hover = None;
+        self.spotify_key = None;
         self.clip_notch.hover = None;
         self.stash.hover = None;
         self.notch_view = NotchView::Island;
@@ -1084,7 +1113,9 @@ impl App {
                     Tab::Music => {
                         if let Some(info) = self.chosen_session().cloned() {
                             let art = self.art.clone();
-                            self.media_notch.paint(&mut sub, &th, &info, art.as_ref());
+                            let (vol, like) = self.player_extras(&info);
+                            self.media_notch
+                                .paint(&mut sub, &th, &info, art.as_ref(), vol, like);
                         }
                     }
                     Tab::Clipboard => {

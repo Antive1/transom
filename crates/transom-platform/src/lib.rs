@@ -32,6 +32,7 @@ pub mod popup;
 pub mod power;
 pub mod process;
 pub mod regions;
+pub mod secret;
 pub mod selfupdate;
 pub mod shellicon;
 pub mod shellops;
