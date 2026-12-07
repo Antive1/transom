@@ -8,6 +8,8 @@ Each release's section is copied into its GitHub release, and the bar shows it w
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-07
+
 ### Added
 - AI panel and island: Claude plan limits also come from the Claude desktop app, so they stay current when you work in
   the app or on claude.ai (a local file only; switch in *Settings > AI and privacy*).
@@ -121,7 +123,8 @@ Each release's section is copied into its GitHub release, and the bar shows it w
   new, and transom downloads, verifies and installs the new version.
 - Portable copies open the release page instead of installing.
 
-[Unreleased]: https://github.com/Antive1/transom/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/Antive1/transom/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/Antive1/transom/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Antive1/transom/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Antive1/transom/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Antive1/transom/compare/v0.1.0...v0.1.1
